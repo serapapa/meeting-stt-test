@@ -887,7 +887,8 @@ ${if (dlg.length > 60000) dlg.take(30000) + "\n…(중략)…\n" + dlg.takeLast(
         fun row(k: String, v: View) = form.addView(kv(k, v), lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         row("받은 내용", tv("화자 ${p.speakers}명 · 발언 ${p.utts.size}개 · 약 ${p.durationMs / 60000}분 · ${text.length}자", 14f))
         val evSp = Spinner(themed()).apply { background = box(C.PANEL, 8, 1) }
-        row("맞는 일정", evSp)
+        val matchNote = tv("", 12f, C.WARN)
+        row("맞는 일정", vbox().apply { addView(evSp, lp(MATCH, dp(48))); addView(matchNote) })
         val nameIn = input("회의 이름", value = p.title.replace(' ', '_'))
         row("회의 이름", nameIn)
         val sp = scopeSpinner(guessScope(p.title + " " + p.utts.take(30).joinToString(" ") { it.text }))
@@ -908,9 +909,13 @@ ${if (dlg.length > 60000) dlg.take(30000) + "\n…(중략)…\n" + dlg.takeLast(
                 events = ev.filter { !it.allDay }
                 val labels = listOf("(일정 없음)") + events.map { "${SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(it.begin))} ${it.title}" }
                 evSp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
-                val now = System.currentTimeMillis()
-                val best = events.indices.filter { events[it].begin < now }.minByOrNull { kotlin.math.abs(now - p.durationMs - events[it].begin) }
-                if (best != null) evSp.setSelection(best + 1)
+                // 녹음 시각을 모르므로 확실할 때만 고른다: '지금 - 녹음 길이'가 일정 시작과 20분 안, 길이도 일정과 비슷할 때
+                val now = System.currentTimeMillis(); val guessStart = now - p.durationMs
+                val best = events.indices.filter { val e = events[it]
+                    kotlin.math.abs(e.begin - guessStart) <= 20 * 60_000L && kotlin.math.abs((e.end - e.begin) - p.durationMs) <= 30 * 60_000L
+                }.minByOrNull { kotlin.math.abs(events[it].begin - guessStart) }
+                if (best != null) { evSp.setSelection(best + 1); matchNote.text = "녹음 길이와 시각이 맞는 일정을 골랐어요. 다르면 바꿔 주세요." }
+                else matchNote.text = "맞는 일정을 확실히 못 찾아 비워 뒀어요. 맞는 일정을 고르면 정보가 채워져요."
             }
         }
         evSp.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
