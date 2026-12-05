@@ -854,7 +854,15 @@ ${if (dlg.length > 60000) dlg.take(30000) + "\n…(중략)…\n" + dlg.takeLast(
     // ----- 삼성 녹음기에서 가져오기 -----
     private fun showImport(text: String) {
         val p = Import.parse(text)
-        if (p == null) { toast("화자별 텍스트를 읽지 못했어요 ('화자 1 00:12' 모양이 필요해요)"); return }
+        if (p == null) {
+            // 못 읽은 모양을 보여 주고 복사할 수 있게 (보내 주면 읽는 규칙을 고칠 수 있게)
+            android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("화자별 텍스트를 읽지 못했어요")
+                .setMessage("받은 글 앞부분이에요. [복사]해서 Claude 채팅에 보내 주면 이 모양도 읽게 고칠게요.\n\n" + text.take(700))
+                .setPositiveButton("복사") { _, _ -> (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("import", text.take(3000))); toast("복사했어요") }
+                .setNegativeButton("닫기", null).show()
+            return
+        }
         screen = "import"; currentId = null
         val pane = vbox()
         val head = hbox()
@@ -913,6 +921,7 @@ ${if (dlg.length > 60000) dlg.take(30000) + "\n…(중략)…\n" + dlg.takeLast(
                 end = start + p.durationMs
                 agenda = ArrayList(ev?.let { Memo.parse(it.memo).agenda } ?: emptyList())
                 utts = ArrayList(p.utts); lines = ArrayList(p.utts.map { Line(it.ms, it.text, false) })
+                Import.lastNames.forEach { (k, v) -> names[k] = v }
             }
             MeetingStore.save(this, m)
             Processor.map(this, m)

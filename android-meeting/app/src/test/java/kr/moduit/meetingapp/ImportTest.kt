@@ -10,6 +10,16 @@ class ImportTest {
         assertEquals("네 그 부분은 지난번에 말씀드린 대로요", p.utts[1].text)
         assertEquals(3730000L, p.utts[2].ms); assertEquals("기술협상 6차", p.title)
     }
+    @Test fun parsesSamsungVariants() {
+        val a = Import.parse("발화자 1 00:00\n25명 되는 거죠\n발화자 2 01:13\n명함 많이 왔다\n발화자 1 01:20\n네 좋아요")!!
+        assertEquals(3, a.utts.size); assertEquals(1, a.utts[1].spk); assertEquals(73000L, a.utts[1].ms)
+        val b = Import.parse("녹음 1\n발화자 1\n00:00\n안녕하세요\n발화자 2\n00:05\n네 반갑습니다")!!
+        assertEquals(2, b.utts.size); assertEquals(5000L, b.utts[1].ms)
+        val c = Import.parse("회의\n유인우 00:00\n시작하죠\n최영민 00:10\n네")!!
+        assertEquals(2, c.speakers); assertEquals("최영민", Import.lastNames[1])
+        val d = Import.parse("[발화자 1] 00:00 시작합니다\n[발화자 2] 00:04 네")!!
+        assertEquals("시작합니다", d.utts[0].text)
+    }
     @Test fun parsesInline() {
         val p = Import.parse("화자 1: 안녕하세요\n화자 2: 반갑습니다\n화자 2: 시작하죠")!!
         assertEquals(2, p.utts.size); assertEquals("반갑습니다 시작하죠", p.utts[1].text)
