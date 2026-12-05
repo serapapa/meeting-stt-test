@@ -42,6 +42,10 @@ class LaunchTest {
         call(a, "renderDetail")
         call(a, "showEndNew")
         call(a, "showMinutes")
+        @Suppress("UNCHECKED_CAST")
+        val lines = MainActivity::class.java.getDeclaredField("lines").apply { isAccessible = true }.get(a) as java.util.ArrayList<MainActivity.Line>
+        lines.add(MainActivity.Line(5000, "성능 테스트 범위를 정하죠", false, longArrayOf(1000, 2000, 3000)))
+        call(a, "showMinutes")
         call(a, "showHome")
     }
 
