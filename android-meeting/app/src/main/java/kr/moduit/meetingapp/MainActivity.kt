@@ -655,7 +655,7 @@ class MainActivity : Activity() {
                 q.options.forEach { o -> ops.addView(chip(o, "acc").apply { setOnClickListener { answer(m, q, o) } }, lp(WRAP, WRAP).apply { rightMargin = dp(6) }) }
                 ops.addView(chip("직접 입력").apply { setOnClickListener {
                     val e = input("소속 : 이름 직급 또는 팀 이름")
-                    android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("누구인가요?").setView(vbox(16).apply { addView(e) })
+                    android.app.AlertDialog.Builder(this@MainActivity, dialogTheme()).setTitle("누구인가요?").setView(vbox(16).apply { addView(e) })
                         .setNegativeButton("취소", null).setPositiveButton("적용") { _, _ -> if (e.text.isNotBlank()) answer(m, q, e.text.toString().trim()) }.show() } })
                 box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(ops) })
             }
