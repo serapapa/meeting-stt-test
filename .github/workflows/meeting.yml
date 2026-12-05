@@ -25,11 +25,17 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: 화면 띄워 보기 시험
+        working-directory: android-meeting
+        run: |
+          set -o pipefail
+          gradle testReleaseUnitTest --no-daemon 2>&1 | tee ../build.log || { for f in app/build/test-results/testReleaseUnitTest/*.xml; do grep -A40 "<failure" "$f" | head -60 >> ../build.log; done; exit 1; }
+
       - name: APK 만들기
         working-directory: android-meeting
         run: |
           set -o pipefail
-          gradle assembleRelease --no-daemon 2>&1 | tee ../build.log
+          gradle assembleRelease --no-daemon 2>&1 | tee -a ../build.log
 
       - name: APK 이름 정리
         run: cp android-meeting/app/build/outputs/apk/release/app-release.apk meeting-app.apk && ls -lh meeting-app.apk

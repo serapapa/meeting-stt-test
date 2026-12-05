@@ -79,6 +79,13 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 앱이 멈추면 오류 내용을 남겼다가 다음에 열 때 보여 준다
+        val crashFile = File(filesDir, "crash.txt")
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try { crashFile.writeText(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA).format(Date()) + "\n" + android.util.Log.getStackTraceString(e)) } catch (_: Exception) {}
+            prev?.uncaughtException(t, e)
+        }
         C.apply(this)
         setTheme(if (C.dark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
         applyBars()
@@ -88,6 +95,14 @@ class MainActivity : Activity() {
         showHome()
         if (indexFile.exists()) loadIndex { if (screen == "home") showHome() }
         autoIndex()
+        if (crashFile.exists()) {
+            val txt = crashFile.readText(); crashFile.delete()
+            android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("지난번에 앱이 멈췄어요")
+                .setMessage("이 내용을 복사해서 보내 주세요.\n\n" + txt.take(3000))
+                .setPositiveButton("복사") { _, _ ->
+                    (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("crash", txt))
+                }.setNegativeButton("닫기", null).show()
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
