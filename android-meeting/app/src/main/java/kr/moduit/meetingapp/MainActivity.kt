@@ -280,7 +280,7 @@ class MainActivity : Activity() {
         val sp = scopeSpinner(guessScope(ev.title + " " + ev.memo))
         form.addView(sp, lp(MATCH, dp(48)))
         label("안건 (한 줄에 하나)")
-        val agendaIn = input("예:\n인터페이스 대상 확정", multi = true)
+        val agendaIn = input("예:\n인터페이스 대상 확정", multi = true).apply { minLines = 9 }
         form.addView(agendaIn)
         label("참석자 (한 줄에 한 명)")
         val peopleIn = input("예:\n최영민 과장 현업", multi = true, value = ev.attendees.joinToString("\n"))
@@ -742,7 +742,7 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
         val scopeWhy = tv("", 12f, C.DIM)
         form.addView(scopeWhy)
         label("다룬 안건 (한 줄에 하나)")
-        val agendaIn = input("", multi = true)
+        val agendaIn = input("", multi = true).apply { minLines = 9 }
         form.addView(agendaIn)
         label("참석자 (한 줄에 한 명)")
         val peopleIn = input("", multi = true)

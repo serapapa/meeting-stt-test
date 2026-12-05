@@ -109,7 +109,7 @@ class VaultIndex private constructor(
         }
     }
 
-    /** 질의로 노트별 최고 조각을 찾는다. scope로 시작하는 경로는 점수를 올린다. */
+    /** 질의로 노트별 최고 조각을 찾는다. scope가 있으면 그 폴더 안에서만 찾는다. */
     fun search(query: String, limit: Int, scope: String = "", exclude: Set<Int> = emptySet()): List<Hit> {
         val n = chunks.size
         val score = FloatArray(n)
@@ -123,7 +123,8 @@ class VaultIndex private constructor(
                 score[d] += qf.coerceAtMost(3) * idf * f * 2.2f / (f + 1.2f * (0.25f + 0.75f * docLen[d] / avgLen))
             }
         }
-        if (scope.isNotEmpty()) for (d in 0 until n) if (score[d] > 0 && notes[chunks[d].note].path.startsWith(scope)) score[d] *= 1.4f
+        // 프로젝트를 고르면 그 폴더 안 자료만 찾는다 (폴더 밖 자료는 제외)
+        if (scope.isNotEmpty()) { val pre = "$scope/"; for (d in 0 until n) if (score[d] > 0 && !notes[chunks[d].note].path.startsWith(pre)) score[d] = 0f }
         val order = (0 until n).filter { score[it] > 0 && it !in exclude }.sortedByDescending { score[it] }
         val seen = HashSet<Int>(); val out = ArrayList<Hit>()
         for (d in order) {
