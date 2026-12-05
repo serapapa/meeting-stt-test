@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>마이크 동시 사용 시험</title>
+<style>
+:root{--bg:#f7f8fa;--paper:#fff;--ink:#1d2430;--muted:#6b7482;--line:#e2e6ec;--accent:#1f6feb;--rec:#d93025;--ok:#1e7a46;--warn:#b26a00}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;font-size:16px;line-height:1.6;padding:16px}
+.wrap{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+h1{font-size:1.3rem;margin:0}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+ol{margin:0;padding-left:1.3em}
+button{font:inherit;font-size:1.05rem;border:0;border-radius:10px;padding:12px 20px;min-height:48px;color:#fff;background:var(--accent)}
+button.stop{background:var(--rec)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}
+.stats b{display:block;font-size:1.3rem}
+.stats span{color:var(--muted);font-size:.85rem}
+#status{font-weight:600}
+#log{max-height:45vh;overflow:auto}
+.line{border-bottom:1px solid var(--line);padding:6px 0}
+.line time{color:var(--muted);font-size:.85rem;margin-right:8px}
+.interim{color:var(--muted)}
+.err{color:var(--rec)}
+.sys{color:var(--warn);font-size:.9rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>마이크 동시 사용 시험</h1>
+  <div class="card">
+    <ol>
+      <li>삼성 녹음 앱에서 녹음을 시작합니다.</li>
+      <li>이 페이지로 돌아와 [시작]을 누르고 1분 정도 평소처럼 말합니다.</li>
+      <li>[중지]를 누르고, 녹음 앱으로 가서 녹음을 멈춘 뒤 그 1분이 들리는지 재생해 봅니다.</li>
+    </ol>
+  </div>
+  <div><button id="btn">시작</button></div>
+  <div class="card">
+    <div>상태: <span id="status">대기</span></div>
+    <div class="stats" style="margin-top:8px">
+      <div><b id="t">0:00</b><span>경과</span></div>
+      <div><b id="n">0</b><span>확정 문장</span></div>
+      <div><b id="r">0</b><span>자동 재시작</span></div>
+      <div><b id="e">0</b><span>오류</span></div>
+    </div>
+  </div>
+  <div class="card" id="log"><div class="interim" id="interim"></div></div>
+</div>
+<script>
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const $ = id => document.getElementById(id);
+const ERR = {
+  'no-speech':'말소리가 들리지 않음',
+  'audio-capture':'마이크를 쓸 수 없음 (다른 앱이 마이크를 쓰고 있을 수 있음)',
+  'not-allowed':'마이크 권한이 거부됨',
+  'network':'네트워크 오류',
+  'aborted':'인식이 중단됨',
+  'service-not-allowed':'음성인식 서비스를 쓸 수 없음',
+  'language-not-supported':'한국어를 지원하지 않음'
+};
+let rec = null, running = false, startAt = 0, timer = null, finals = 0, restarts = 0, errors = 0, lock = null;
+const now = () => new Date().toLocaleTimeString('ko-KR', {hour12:false});
+function add(text, cls){
+  const d = document.createElement('div');
+  d.className = 'line' + (cls ? ' ' + cls : '');
+  const tm = document.createElement('time'); tm.textContent = now();
+  d.appendChild(tm); d.appendChild(document.createTextNode(text));
+  $('log').insertBefore(d, $('interim'));
+  $('log').scrollTop = $('log').scrollHeight;
+}
+function setStatus(s){ $('status').textContent = s; }
+function tick(){
+  const s = Math.floor((Date.now() - startAt) / 1000);
+  $('t').textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+function make(){
+  const r = new SR();
+  r.lang = 'ko-KR'; r.continuous = true; r.interimResults = true;
+  r.onstart = () => setStatus('듣는 중');
+  r.onresult = ev => {
+    let interim = '';
+    for (let i = ev.resultIndex; i < ev.results.length; i++){
+      const res = ev.results[i];
+      if (res.isFinal){ finals++; $('n').textContent = finals; add(res[0].transcript.trim()); }
+      else interim += res[0].transcript;
+    }
+    $('interim').textContent = interim;
+  };
+  r.onerror = ev => {
+    if (ev.error === 'no-speech' || ev.error === 'aborted') return;
+    errors++; $('e').textContent = errors;
+    add('오류: ' + (ERR[ev.error] || ev.error), 'err');
+  };
+  r.onend = () => {
+    $('interim').textContent = '';
+    if (running){
+      restarts++; $('r').textContent = restarts;
+      setStatus('다시 시작하는 중');
+      setTimeout(() => { if (running) { try { rec.start(); } catch(e) { add('재시작 실패: ' + e.message, 'err'); } } }, 250);
+    } else setStatus('중지됨');
+  };
+  return r;
+}
+async function start(){
+  if (!SR){ add('이 브라우저는 음성인식을 지원하지 않습니다. 크롬으로 열어 주세요.', 'err'); return; }
+  running = true; finals = restarts = errors = 0;
+  ['n','r','e'].forEach(k => $(k).textContent = '0');
+  startAt = Date.now(); timer = setInterval(tick, 1000);
+  try { lock = await navigator.wakeLock?.request('screen'); } catch(e) {}
+  rec = make();
+  add('시험 시작', 'sys');
+  rec.start();
+  $('btn').textContent = '중지'; $('btn').className = 'stop';
+}
+function stop(){
+  running = false; clearInterval(timer);
+  try { rec && rec.stop(); } catch(e) {}
+  try { lock && lock.release(); } catch(e) {}
+  add('시험 종료 — 확정 문장 ' + finals + '개, 자동 재시작 ' + restarts + '회, 오류 ' + errors + '회', 'sys');
+  $('btn').textContent = '시작'; $('btn').className = '';
+}
+$('btn').onclick = () => running ? stop() : start();
+document.addEventListener('visibilitychange', () => {
+  if (running) add(document.hidden ? '화면을 벗어남' : '화면으로 돌아옴', 'sys');
+});
+</script>
+</body>
+</html>
