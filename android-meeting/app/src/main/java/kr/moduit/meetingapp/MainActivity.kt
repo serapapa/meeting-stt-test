@@ -175,8 +175,21 @@ class MainActivity : Activity() {
             return null
         }
         if (type.startsWith("audio") || type.startsWith("video") || type.startsWith("image")) return null
-        val t = bytes.toString(Charsets.UTF_8)
-        return if (t.count { it == '\uFFFD' } > t.length / 20) String(bytes, charset("MS949")) else t   // 옛 한글 인코딩도
+        return decodeText(bytes)
+    }
+
+    /** 글자 인코딩 알아내기: UTF-16(삼성 녹음기 .txt), UTF-8, 옛 한글(MS949) */
+    private fun decodeText(b: ByteArray): String {
+        if (b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16LE)
+        if (b.size >= 2 && b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16BE)
+        if (b.size >= 3 && b[0] == 0xEF.toByte() && b[1] == 0xBB.toByte() && b[2] == 0xBF.toByte()) return String(b, 3, b.size - 3, Charsets.UTF_8)
+        // BOM 없는 UTF-16: 짝수/홀수 자리에 0 바이트가 많음
+        val n = minOf(b.size, 4000); var evenZero = 0; var oddZero = 0
+        for (i in 0 until n) if (b[i] == 0.toByte()) { if (i % 2 == 0) evenZero++ else oddZero++ }
+        if (oddZero > n / 10) return String(b, Charsets.UTF_16LE)
+        if (evenZero > n / 10) return String(b, Charsets.UTF_16BE)
+        val t = b.toString(Charsets.UTF_8)
+        return if (t.count { it == '\uFFFD' } > t.length / 20) String(b, charset("MS949")) else t
     }
 
     /** 같은 프로젝트 최근 회의록 3건 (볼트 색인의 '회의록' 폴더) — 화자 매핑 근거. */
