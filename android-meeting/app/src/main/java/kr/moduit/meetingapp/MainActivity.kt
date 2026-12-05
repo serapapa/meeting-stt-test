@@ -423,7 +423,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
 
     // ---------- 회의 화면 ----------
     private fun startMeeting() {
-        inMeeting = true; screen = "meeting"; terms.clear(); selectedWeb = null; topic = ""
+        inMeeting = true; screen = "meeting"; terms.clear(); selectedWeb = null; topic = ""; driveRecs.clear()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         lines.clear(); pending.setLength(0); lastPartial = ""; cards.clear(); selectedKey = null
         nextQueries = emptyList(); calls = 0; lastSentLen = 0; lastCallAt = 0; inFlight = false
@@ -593,7 +593,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         cardsPanel.right.removeAllViews()
         cardsPanel.right.addView(tv(if (scope.isNotEmpty()) "${scope.substringAfterLast('/')} 안에서만" else "볼트 전체", 12f, C.SUB))
         if (cardTab == 1) { renderTerms(holder); return }
-        if (cards.isEmpty()) holder.addView(tv(if (index == null) "색인이 없어 자료 추천은 쉬어요 (검색 추천은 동작해요)" else "대화가 쌓이면 관련 자료를 찾아 보여 드려요.", 13f, C.DIM))
+        if (cards.isEmpty() && driveRecs.isEmpty()) holder.addView(tv(if (index == null) "색인이 없어 자료 추천은 쉬어요 (검색 추천은 동작해요)" else "대화가 쌓이면 관련 자료를 찾아 보여 드려요.", 13f, C.DIM))
         val sel = selectedKey ?: cards.firstOrNull()?.key
         cards.take(6).forEachIndexed { i, c ->
             val on = c.key == sel
@@ -603,6 +603,20 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
             row.addView(tv(c.title, 15f, C.TEXT, on).apply { maxLines = 2 }, lp(0, WRAP, 1f))
             row.setOnClickListener { selectedKey = c.key; selectedWeb = null; renderCards(); renderDetail() }
             holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
+        }
+        if (driveRecs.isNotEmpty()) {
+            holder.addView(tv("드라이브 문서", 12f, C.SUB, true).apply { setPadding(dp(4), dp(8), 0, dp(4)) })
+            driveRecs.forEach { f ->
+                val row = hbox().apply { background = rowBg(); setPadding(dp(10), dp(8), dp(10), dp(8)) }
+                row.addView(tv("📄", 16f), lp(WRAP, WRAP).apply { rightMargin = dp(8) })
+                val col = vbox()
+                col.addView(tv(f.name, 14f, C.TEXT, true).apply { maxLines = 1 })
+                col.addView(tv("${f.folder} · ${f.date}", 12f, C.SUB).apply { maxLines = 1 })
+                row.addView(col, lp(0, WRAP, 1f))
+                row.addView(chip("열기 ↗", "acc"))
+                row.setOnClickListener { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(f.url))) } catch (_: Exception) { toast("드라이브를 열지 못했어요") } }
+                holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
+            }
         }
     }
 
@@ -719,19 +733,33 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
                 val lists = (qs + (newTopic) + text.takeLast(250)).filter { it.isNotBlank() }.map { q -> idx?.search(q, 6, scope) ?: emptyList() }
                 val hits = ArrayList<VaultIndex.Hit>(); val seen = HashSet<Int>()
                 for (r in 0 until 6) for (l in lists) { val h = l.getOrNull(r) ?: continue; if (seen.add(h.chunk.id) && hits.size < 10) hits.add(h) }
-                if (hits.isEmpty()) { ui.post { inFlight = false; calls++; statusText = cl.lastUsage; renderFooter() }; return@thread }
-                val cand = hits.joinToString("\n\n") { h ->
+                val driveHits = idx?.searchDrive(qs + newTopic, 8) ?: emptyList()
+                if (hits.isEmpty() && driveHits.isEmpty()) { ui.post { inFlight = false; calls++; statusText = cl.lastUsage; renderFooter() }; return@thread }
+                val dcand = if (driveHits.isEmpty()) "(없음)" else driveHits.joinToString("\n") { "D${it.i} | ${it.folder}/${it.name} | ${it.date}" }
+                val cand = if (hits.isEmpty()) "(없음)" else hits.joinToString("\n\n") { h ->
                     "C${h.chunk.id} | ${h.note.path} | ${h.note.title}${if (h.chunk.head.isNotEmpty()) " > " + h.chunk.head else ""}${if (h.note.date.isNotEmpty()) " | " + h.note.date else ""}\n${h.chunk.text.take(800)}"
                 }
                 // ③ 카드 고르기
                 val user = "[지금 쟁점] ${newTopic.ifEmpty { "(모름)" }}\n\n[안건 상태]\n${agendaState.ifEmpty { "(없음)" }}\n\n[현재 카드]\n$current\n\n" +
-                    "[최근 대화 — 실시간 음성인식이라 오인식·띄어쓰기 오류가 많음. 끝부분이 가장 최근]\n$window\n\n[후보 근거 조각]\n$cand"
+                    "[최근 대화 — 실시간 음성인식이라 오인식·띄어쓰기 오류가 많음. 끝부분이 가장 최근]\n$window\n\n[후보 근거 조각]\n$cand\n\n[드라이브 후보 — 구글드라이브 'MODU it' 폴더의 파일 이름·위치·수정일]\n$dcand"
                 val res = cl.analyzeTurn(systemPrompt(), user).also { statusUsage = cl.lastUsage }
-                ui.post { applyResult(res, hits.map { it.chunk.id }.toSet()); inFlight = false; calls++; renderFooter() }
+                ui.post { applyDrive(res, driveHits); applyResult(res, hits.map { it.chunk.id }.toSet()); inFlight = false; calls++; renderFooter() }
             } catch (e: Exception) {
                 ui.post { inFlight = false; statusText = "분석 오류: ${e.message?.take(80)}"; renderFooter() }
             }
         }
+    }
+
+    private val driveRecs = ArrayList<VaultIndex.DriveFile>()
+
+    /** Claude가 고른 드라이브 파일을 맨 앞에 쌓는다 (최대 5개). */
+    private fun applyDrive(res: JSONObject, allowed: List<VaultIndex.DriveFile>) {
+        val a = res.optJSONArray("drive") ?: return
+        for (i in (0 until a.length()).reversed()) {
+            val f = allowed.firstOrNull { it.i == a.optInt(i, -1) } ?: continue
+            driveRecs.removeAll { it.i == f.i }; driveRecs.add(0, f)
+        }
+        while (driveRecs.size > 5) driveRecs.removeAt(driveRecs.size - 1)
     }
 
     /** 맥락에서 나온 웹 검색 추천을 맨 앞에 쌓는다 (같은 검색어는 한 번만). */
@@ -769,6 +797,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
 - 추천 후속 질문이나 대화를 유도하는 문구는 절대 만들지 않는다. 사실·합의·근거·예외만 쓴다.
 - agenda_done: 대화상 마무리된 것으로 보이는 안건 번호(확실할 때만).
 - next_queries: 대화에 새로 나온 주제로 다음 검색에 보탤 짧은 검색어.
+- drive: [드라이브 후보](구글드라이브 파일 이름·위치)에서 지금 쟁점과 확실히 관련 있는 파일만. 이름만 비슷하거나 다른 프로젝트 파일은 넣지 않는다.
 - 음성인식 오인식(예: 결제→결재, 이엠에스→EAMS, 포스트→호스트)은 문맥으로 해석한다.
 """) + """
 회의 정보:${if (isNew) "\n(예정에 없던 신규 회의라 이름·안건·참석자 정보가 없다. 대화 내용만으로 판단한다.)" else ""}

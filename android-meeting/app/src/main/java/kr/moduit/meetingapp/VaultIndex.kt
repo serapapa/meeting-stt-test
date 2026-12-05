@@ -15,6 +15,12 @@ class VaultIndex private constructor(
     data class Note(val id: Int, val path: String, val title: String, val date: String, val summary: String)
     data class Chunk(val id: Int, val note: Int, val head: String, val text: String)
     data class Hit(val chunk: Chunk, val note: Note, val score: Float)
+    /** 드라이브 'MODU it (원드라이브)' 아래 파일 (이름·폴더·날짜만). */
+    data class DriveFile(val i: Int, val name: String, val folder: String, val kind: String, val date: String, val fid: String) {
+        val url: String get() = "https://drive.google.com/open?id=$fid"
+    }
+    var drive: List<DriveFile> = emptyList(); private set
+    var driveRoot = ""; private set
 
     private val vocab = HashMap<String, Int>()
     private lateinit var postStart: IntArray
@@ -39,6 +45,7 @@ class VaultIndex private constructor(
 
         fun load(file: File): VaultIndex {
             val notes = ArrayList<Note>(); val chunks = ArrayList<Chunk>(); var built = ""
+            val dFolders = ArrayList<String>(); val dFiles = ArrayList<DriveFile>(); var dRoot = ""
             JsonReader(InputStreamReader(GZIPInputStream(file.inputStream().buffered(1 shl 16)), Charsets.UTF_8)).use { r ->
                 r.beginObject()
                 while (r.hasNext()) {
@@ -69,12 +76,32 @@ class VaultIndex private constructor(
                             }
                             r.endArray()
                         }
+                        "drive" -> {
+                            r.beginObject()
+                            while (r.hasNext()) when (r.nextName()) {
+                                "root" -> dRoot = r.nextString()
+                                "folders" -> { r.beginArray(); while (r.hasNext()) dFolders.add(r.nextString()); r.endArray() }
+                                "files" -> {
+                                    r.beginArray()
+                                    while (r.hasNext()) {
+                                        r.beginArray()
+                                        val name = r.nextString(); val fi = r.nextInt(); val kind = r.nextString(); val date = r.nextString(); val fid = r.nextString()
+                                        while (r.hasNext()) r.skipValue()
+                                        r.endArray()
+                                        dFiles.add(DriveFile(dFiles.size, name, dFolders.getOrElse(fi) { "" }, kind, date, fid))
+                                    }
+                                    r.endArray()
+                                }
+                                else -> r.skipValue()
+                            }
+                            r.endObject()
+                        }
                         else -> r.skipValue()
                     }
                 }
                 r.endObject()
             }
-            return VaultIndex(notes, chunks, built).also { it.build() }
+            return VaultIndex(notes, chunks, built).also { it.build(); it.drive = dFiles; it.driveRoot = dRoot }
         }
     }
 
@@ -150,5 +177,34 @@ class VaultIndex private constructor(
     fun minutesFolder(scope: String): String {
         if (scope.isNotEmpty() && notes.any { it.path.startsWith("$scope/회의록/") }) return "$scope/회의록"
         return "대화/회의"
+    }
+
+    // ---------- 드라이브 파일 검색 (이름·폴더 경로의 글자 단위 일치) ----------
+    private var driveTok: Array<Set<String>>? = null
+    private var driveDf: HashMap<String, Int>? = null
+
+    fun searchDrive(queries: List<String>, limit: Int): List<DriveFile> {
+        if (drive.isEmpty()) return emptyList()
+        if (driveTok == null) {
+            val df = HashMap<String, Int>()
+            driveTok = Array(drive.size) { i ->
+                val f = drive[i]
+                tokens(f.name.substringBeforeLast('.') + " " + f.folder).toHashSet().also { set -> for (t in set) df[t] = (df[t] ?: 0) + 1 }
+            }
+            driveDf = df
+        }
+        val toks = driveTok!!; val df = driveDf!!; val n = drive.size.toDouble()
+        val score = FloatArray(drive.size)
+        for (q in queries) {
+            val qt = tokens(q).toHashSet()
+            if (qt.isEmpty()) continue
+            for (i in drive.indices) {
+                var sc = 0.0; var hit = 0
+                for (t in qt) if (t in toks[i]) { sc += ln(1.0 + n / (df[t] ?: 1)); hit++ }
+                if (hit * 2 >= qt.size) score[i] += sc.toFloat()   // 검색어 글자의 절반 이상이 맞을 때만
+            }
+        }
+        // 같은 점수면 최근 파일 먼저
+        return drive.indices.filter { score[it] > 0 }.sortedWith(compareByDescending<Int> { score[it] }.thenByDescending { drive[it].date }).take(limit).map { drive[it] }
     }
 }

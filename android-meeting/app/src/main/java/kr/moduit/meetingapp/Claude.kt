@@ -48,7 +48,8 @@ class Claude(private val key: String) {
           "issues":{"type":"array","items":{"type":"string"},"description":"예외 사항·예상 쟁점 0~3개"}},
           "required":["chunk","badge","title","points","quote"]}},
        "agenda_done":{"type":"array","items":{"type":"integer"},"description":"대화상 마무리된 것으로 보이는 안건 번호"},
-       "next_queries":{"type":"array","items":{"type":"string"},"description":"다음 검색에 보탤 짧은 검색어 0~3개"}},
+       "next_queries":{"type":"array","items":{"type":"string"},"description":"다음 검색에 보탤 짧은 검색어 0~3개"},
+       "drive":{"type":"array","items":{"type":"integer"},"description":"[드라이브 후보] 중 지금 쟁점과 확실히 관련 있는 파일 번호(D12면 12) 0~3개. 이름만 비슷한 건 넣지 않는다."}},
       "required":["cards"]}}
     """.trimIndent())
 
