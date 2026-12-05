@@ -14,27 +14,42 @@ h1{font-size:1.3rem;margin:0}
 ol{margin:0;padding-left:1.3em}
 button{font:inherit;font-size:1.05rem;border:0;border-radius:10px;padding:12px 20px;min-height:48px;color:#fff;background:var(--accent)}
 button.stop{background:var(--rec)}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}
+label{display:block;margin:4px 0}
+select{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--line)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
 .stats b{display:block;font-size:1.3rem}
 .stats span{color:var(--muted);font-size:.85rem}
+.meter{height:12px;background:var(--line);border-radius:6px;overflow:hidden;margin-top:6px}
+.meter i{display:block;height:100%;width:0;background:var(--ok);transition:width .15s}
 #status{font-weight:600}
-#log{max-height:45vh;overflow:auto}
+#log{max-height:40vh;overflow:auto}
 .line{border-bottom:1px solid var(--line);padding:6px 0}
 .line time{color:var(--muted);font-size:.85rem;margin-right:8px}
 .interim{color:var(--muted)}
 .err{color:var(--rec)}
 .sys{color:var(--warn);font-size:.9rem}
+audio{width:100%;margin-top:8px}
+a{color:var(--accent)}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>마이크 동시 사용 시험</h1>
+  <h1>마이크 동시 사용 시험 (이 페이지 안에서 녹음 + 음성인식)</h1>
   <div class="card">
     <ol>
-      <li>삼성 녹음 앱에서 녹음을 시작합니다.</li>
-      <li>이 페이지로 돌아와 [시작]을 누르고 1분 정도 평소처럼 말합니다.</li>
-      <li>[중지]를 누르고, 녹음 앱으로 가서 녹음을 멈춘 뒤 그 1분이 들리는지 재생해 봅니다.</li>
+      <li>삼성 녹음 앱은 끄세요. 이 페이지 하나로 시험합니다.</li>
+      <li>아래 순서를 고르고 [시작]을 누른 뒤 1분 정도 평소처럼 말합니다.</li>
+      <li>[중지]를 누르면 아래에 녹음 재생기가 나타납니다. 재생해서 목소리가 들리는지 확인합니다.</li>
     </ol>
+    <div style="margin-top:10px">
+      <label><input type="checkbox" id="withRec" checked> 녹음도 같이 하기</label>
+      <label>시작 순서
+        <select id="order">
+          <option value="rec-first">녹음 먼저 → 음성인식</option>
+          <option value="sr-first">음성인식 먼저 → 녹음</option>
+        </select>
+      </label>
+    </div>
   </div>
   <div><button id="btn">시작</button></div>
   <div class="card">
@@ -42,9 +57,14 @@ button.stop{background:var(--rec)}
     <div class="stats" style="margin-top:8px">
       <div><b id="t">0:00</b><span>경과</span></div>
       <div><b id="n">0</b><span>확정 문장</span></div>
+      <div><b id="u">0</b><span>미확정으로 끝난 문장</span></div>
       <div><b id="r">0</b><span>자동 재시작</span></div>
       <div><b id="e">0</b><span>오류</span></div>
+      <div><b id="kb">0</b><span>녹음 크기(KB)</span></div>
     </div>
+    <div style="margin-top:10px;font-size:.9rem;color:var(--muted)">녹음 쪽 소리 크기 (말할 때 움직이면 녹음이 소리를 받는 중)</div>
+    <div class="meter"><i id="lv"></i></div>
+    <div id="player"></div>
   </div>
   <div class="card" id="log"><div class="interim" id="interim"></div></div>
 </div>
@@ -53,14 +73,16 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const $ = id => document.getElementById(id);
 const ERR = {
   'no-speech':'말소리가 들리지 않음',
-  'audio-capture':'마이크를 쓸 수 없음 (다른 앱이 마이크를 쓰고 있을 수 있음)',
+  'audio-capture':'마이크를 쓸 수 없음 (다른 쪽이 마이크를 쓰고 있을 수 있음)',
   'not-allowed':'마이크 권한이 거부됨',
   'network':'네트워크 오류',
   'aborted':'인식이 중단됨',
   'service-not-allowed':'음성인식 서비스를 쓸 수 없음',
   'language-not-supported':'한국어를 지원하지 않음'
 };
-let rec = null, running = false, startAt = 0, timer = null, finals = 0, restarts = 0, errors = 0, lock = null, lastInterim = '', unconfirmed = 0, blocked = false;
+let rec = null, running = false, startAt = 0, timer = null, lock = null;
+let finals = 0, unconfirmed = 0, restarts = 0, errors = 0, lastInterim = '', blocked = false;
+let stream = null, mr = null, chunks = [], bytes = 0, actx = null, levelTimer = null, loudTicks = 0, ticks = 0;
 const now = () => new Date().toLocaleTimeString('ko-KR', {hour12:false});
 function add(text, cls){
   const d = document.createElement('div');
@@ -70,12 +92,13 @@ function add(text, cls){
   $('log').insertBefore(d, $('interim'));
   $('log').scrollTop = $('log').scrollHeight;
 }
-function setStatus(s){ $('status').textContent = s; }
+const setStatus = s => $('status').textContent = s;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 function tick(){
   const s = Math.floor((Date.now() - startAt) / 1000);
   $('t').textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 }
-function make(){
+function makeSR(){
   const r = new SR();
   r.lang = 'ko-KR'; r.continuous = true; r.interimResults = true;
   r.onstart = () => setStatus('듣는 중');
@@ -91,42 +114,90 @@ function make(){
   };
   r.onerror = ev => {
     if (ev.error === 'no-speech' || ev.error === 'aborted') return;
-    if (ev.error === 'not-allowed') blocked = true;
+    if (ev.error === 'not-allowed' || ev.error === 'audio-capture') blocked = true;
     errors++; $('e').textContent = errors;
-    add('오류: ' + (ERR[ev.error] || ev.error), 'err');
+    add('음성인식 오류: ' + (ERR[ev.error] || ev.error), 'err');
   };
   r.onend = () => {
     $('interim').textContent = '';
-    if (lastInterim.trim()){ unconfirmed++; add(lastInterim.trim() + '  (미확정 상태로 끝남)', 'interim'); lastInterim = ''; }
+    if (lastInterim.trim()){ unconfirmed++; $('u').textContent = unconfirmed; add(lastInterim.trim() + '  (미확정 상태로 끝남)', 'interim'); lastInterim = ''; }
     if (running && (document.hidden || blocked)){
-      setStatus(document.hidden ? '화면 밖이라 멈춤 (돌아오면 다시 시작)' : '마이크를 못 받아 멈춤 (화면 돌아오면 다시 시도)');
+      setStatus(document.hidden ? '화면 밖이라 음성인식 멈춤' : '음성인식이 마이크를 못 받아 멈춤');
       return;
     }
     if (running){
       restarts++; $('r').textContent = restarts;
-      setStatus('다시 시작하는 중');
       setTimeout(() => { if (running) { try { rec.start(); } catch(e) { add('재시작 실패: ' + e.message, 'err'); } } }, 250);
     } else setStatus('중지됨');
   };
   return r;
 }
+async function startRec(){
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:true}});
+  } catch(e) { add('녹음 시작 실패: ' + e.name + ' ' + e.message, 'err'); return; }
+  const track = stream.getAudioTracks()[0];
+  track.onmute = () => add('녹음 마이크 소리가 끊김 (mute)', 'err');
+  track.onunmute = () => add('녹음 마이크 소리 다시 들어옴', 'sys');
+  track.onended = () => add('녹음 마이크가 종료됨', 'err');
+  chunks = []; bytes = 0;
+  mr = new MediaRecorder(stream);
+  mr.ondataavailable = ev => { if (ev.data.size){ chunks.push(ev.data); bytes += ev.data.size; $('kb').textContent = Math.round(bytes / 1024); } };
+  mr.onerror = ev => add('녹음 오류: ' + (ev.error && ev.error.name), 'err');
+  mr.onstop = () => {
+    const blob = new Blob(chunks, {type: (mr && mr.mimeType) || 'audio/webm'});
+    const url = URL.createObjectURL(blob);
+    $('player').innerHTML = '';
+    const a = document.createElement('audio'); a.controls = true; a.src = url; $('player').appendChild(a);
+    const dl = document.createElement('a'); dl.href = url; dl.download = 'mic-test.webm'; dl.textContent = '녹음 파일 내려받기'; $('player').appendChild(dl);
+  };
+  mr.start(1000);
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  const an = actx.createAnalyser(); an.fftSize = 1024;
+  actx.createMediaStreamSource(stream).connect(an);
+  const buf = new Float32Array(an.fftSize);
+  loudTicks = 0; ticks = 0;
+  levelTimer = setInterval(() => {
+    an.getFloatTimeDomainData(buf);
+    let s = 0; for (const v of buf) s += v * v;
+    const lv = Math.min(1, Math.sqrt(s / buf.length) * 8);
+    ticks++; if (lv > 0.05) loudTicks++;
+    $('lv').style.width = Math.round(lv * 100) + '%';
+  }, 200);
+  add('녹음 시작', 'sys');
+}
+function stopRec(){
+  clearInterval(levelTimer); $('lv').style.width = '0';
+  try { mr && mr.state !== 'inactive' && mr.stop(); } catch(e) {}
+  try { stream && stream.getTracks().forEach(t => t.stop()); } catch(e) {}
+  try { actx && actx.close(); } catch(e) {}
+}
+function startSR(){ rec = makeSR(); rec.start(); add('음성인식 시작', 'sys'); }
 async function start(){
   if (!SR){ add('이 브라우저는 음성인식을 지원하지 않습니다. 크롬으로 열어 주세요.', 'err'); return; }
-  running = true; finals = restarts = errors = unconfirmed = 0; blocked = false; lastInterim = '';
-  ['n','r','e'].forEach(k => $(k).textContent = '0');
+  running = true; finals = unconfirmed = restarts = errors = 0; blocked = false; lastInterim = ''; bytes = 0; mr = null;
+  ['n','u','r','e','kb'].forEach(k => $(k).textContent = '0'); $('player').innerHTML = '';
   startAt = Date.now(); timer = setInterval(tick, 1000);
   try { lock = await navigator.wakeLock?.request('screen'); } catch(e) {}
-  rec = make();
-  add('시험 시작', 'sys');
-  rec.start();
   $('btn').textContent = '중지'; $('btn').className = 'stop';
+  const withRec = $('withRec').checked, order = $('order').value;
+  add('시험 시작 — ' + (withRec ? (order === 'rec-first' ? '녹음 먼저' : '음성인식 먼저') : '음성인식만'), 'sys');
+  if (withRec && order === 'rec-first'){ await startRec(); await sleep(1000); startSR(); }
+  else if (withRec){ startSR(); await sleep(1500); await startRec(); }
+  else startSR();
 }
 function stop(){
   running = false; clearInterval(timer);
   try { rec && rec.stop(); } catch(e) {}
+  const hadRec = !!mr;
+  stopRec();
   try { lock && lock.release(); } catch(e) {}
-  setTimeout(() => add('시험 종료 — 확정 문장 ' + finals + '개, 미확정으로 끝난 문장 ' + unconfirmed + '개, 자동 재시작 ' + restarts + '회, 오류 ' + errors + '회', 'sys'), 1500);
   $('btn').textContent = '시작'; $('btn').className = '';
+  setTimeout(() => {
+    let msg = '시험 종료 — 확정 ' + finals + '개, 미확정 ' + unconfirmed + '개, 재시작 ' + restarts + '회, 오류 ' + errors + '회';
+    if (hadRec) msg += ', 녹음 ' + Math.round(bytes / 1024) + 'KB, 소리가 잡힌 시간 ' + (ticks ? Math.round(loudTicks / ticks * 100) : 0) + '%';
+    add(msg, 'sys');
+  }, 1500);
 }
 $('btn').onclick = () => running ? stop() : start();
 document.addEventListener('visibilitychange', () => {
