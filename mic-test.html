@@ -60,7 +60,7 @@ const ERR = {
   'service-not-allowed':'음성인식 서비스를 쓸 수 없음',
   'language-not-supported':'한국어를 지원하지 않음'
 };
-let rec = null, running = false, startAt = 0, timer = null, finals = 0, restarts = 0, errors = 0, lock = null;
+let rec = null, running = false, startAt = 0, timer = null, finals = 0, restarts = 0, errors = 0, lock = null, lastInterim = '', unconfirmed = 0, blocked = false;
 const now = () => new Date().toLocaleTimeString('ko-KR', {hour12:false});
 function add(text, cls){
   const d = document.createElement('div');
@@ -86,15 +86,22 @@ function make(){
       if (res.isFinal){ finals++; $('n').textContent = finals; add(res[0].transcript.trim()); }
       else interim += res[0].transcript;
     }
+    lastInterim = interim;
     $('interim').textContent = interim;
   };
   r.onerror = ev => {
     if (ev.error === 'no-speech' || ev.error === 'aborted') return;
+    if (ev.error === 'not-allowed') blocked = true;
     errors++; $('e').textContent = errors;
     add('오류: ' + (ERR[ev.error] || ev.error), 'err');
   };
   r.onend = () => {
     $('interim').textContent = '';
+    if (lastInterim.trim()){ unconfirmed++; add(lastInterim.trim() + '  (미확정 상태로 끝남)', 'interim'); lastInterim = ''; }
+    if (running && (document.hidden || blocked)){
+      setStatus(document.hidden ? '화면 밖이라 멈춤 (돌아오면 다시 시작)' : '마이크를 못 받아 멈춤 (화면 돌아오면 다시 시도)');
+      return;
+    }
     if (running){
       restarts++; $('r').textContent = restarts;
       setStatus('다시 시작하는 중');
@@ -105,7 +112,7 @@ function make(){
 }
 async function start(){
   if (!SR){ add('이 브라우저는 음성인식을 지원하지 않습니다. 크롬으로 열어 주세요.', 'err'); return; }
-  running = true; finals = restarts = errors = 0;
+  running = true; finals = restarts = errors = unconfirmed = 0; blocked = false; lastInterim = '';
   ['n','r','e'].forEach(k => $(k).textContent = '0');
   startAt = Date.now(); timer = setInterval(tick, 1000);
   try { lock = await navigator.wakeLock?.request('screen'); } catch(e) {}
@@ -118,12 +125,17 @@ function stop(){
   running = false; clearInterval(timer);
   try { rec && rec.stop(); } catch(e) {}
   try { lock && lock.release(); } catch(e) {}
-  add('시험 종료 — 확정 문장 ' + finals + '개, 자동 재시작 ' + restarts + '회, 오류 ' + errors + '회', 'sys');
+  setTimeout(() => add('시험 종료 — 확정 문장 ' + finals + '개, 미확정으로 끝난 문장 ' + unconfirmed + '개, 자동 재시작 ' + restarts + '회, 오류 ' + errors + '회', 'sys'), 1500);
   $('btn').textContent = '시작'; $('btn').className = '';
 }
 $('btn').onclick = () => running ? stop() : start();
 document.addEventListener('visibilitychange', () => {
-  if (running) add(document.hidden ? '화면을 벗어남' : '화면으로 돌아옴', 'sys');
+  if (!running) return;
+  add(document.hidden ? '화면을 벗어남' : '화면으로 돌아옴', 'sys');
+  if (!document.hidden){
+    blocked = false;
+    setTimeout(() => { if (running && !document.hidden) { try { rec.start(); } catch(e) {} } }, 300);
+  }
 });
 </script>
 </body>
