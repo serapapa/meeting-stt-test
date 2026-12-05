@@ -893,13 +893,14 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
     private var speakerNames: Map<Int, String> = emptyMap()
     @Volatile private var spkState = "none"      // none / running / done / failed
     @Volatile private var spkProgress = ""
+    @Volatile private var spkNote = ""
     private val spkWaiters = ArrayList<() -> Unit>()
 
     private fun spkLabel(id: Int) = speakerNames[id]?.takeIf { it.isNotBlank() } ?: "화자${id + 1}"
 
     private fun startSpeakerWork() {
         if (lines.isEmpty() || !pcmFile.exists()) { spkState = "failed"; pcmFile.delete(); return }
-        spkState = "running"; spkProgress = "목소리로 화자 나누는 중…"
+        spkState = "running"; spkProgress = "목소리로 화자 나누는 중…"; spkNote = ""
         val snapshot = ArrayList(lines)
         val key = Prefs.get(this, Prefs.CLAUDE_KEY)
         thread {
@@ -922,7 +923,14 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
 - 음성인식 오인식(이엠에스→EAMS 등)은 문맥으로 해석한다.
 """.trimIndent()
                     val user = "회의: $meetingName\n참석자:\n${participants.ifBlank { "(미입력)" }}\n\n화자 나눈 대화:\n" + body.joinToString("\n")
-                    val res = Claude(key).labelSpeakers(sys, user)
+                    // 이름 붙이기가 실패해도 목소리로 나눈 결과는 그대로 쓴다
+                    val res = try { Claude(key).labelSpeakers(sys, user) } catch (e: Exception) {
+                        spkNote = "이름 붙이기 1차 실패(${e.message?.take(200)}) — 다른 모델로 다시 시도"
+                        val first = e.message?.take(200)
+                        try { Claude(key).labelSpeakers(sys, user, "claude-haiku-5-5").also { spkNote = "화자 이름은 보조 모델로 붙였어요 (1차 오류: $first)" } } catch (e2: Exception) {
+                            spkNote = "화자 이름은 못 붙였어요(${e2.message?.take(200)}). 목소리로 나눈 '화자1·화자2'로 표시해요."; JSONObject()
+                        }
+                    }
                     val m = HashMap<Int, String>(); val same = HashMap<Int, Int>()
                     res.optJSONArray("names")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
                         val id = o.optInt("id") - 1; m[id] = o.optString("name"); val sa = o.optInt("same_as", 0); if (sa > 0) same[id] = sa - 1 } }
@@ -939,7 +947,7 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
                 ui.post { utts = merged; speakerNames = names; spkState = "done"; flushSpk() }
             } catch (e: Throwable) {
                 pcmFile.delete()
-                ui.post { spkState = "failed"; spkProgress = "화자 구분 실패: ${e.message?.take(80)}"; flushSpk() }
+                ui.post { spkState = "failed"; spkProgress = "화자 구분 실패: ${e.message?.take(300)}"; flushSpk() }
             }
         }
     }
@@ -1132,7 +1140,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
     }
 
     private fun writeMinutes(date: String, status: TextView, body: TextView, saveBtn: android.widget.Button, shareMin: android.widget.Button, setMd: (String) -> Unit) {
-        status.text = (if (spkState == "failed") spkProgress.ifEmpty { "화자 구분 없이" } + "\n" else "") + "회의록을 작성하는 중입니다 (1~2분)…"
+        status.text = (if (spkState == "failed") spkProgress.ifEmpty { "화자 구분 없이" } + "\n" else if (spkNote.isNotEmpty()) spkNote + "\n" else "") + "회의록을 작성하는 중입니다 (1~2분)…"
         val opened = cards.filter { it.opened }.joinToString("\n") { "- ${it.title} — ${it.path}" }.ifEmpty { "(없음)" }
         val agendaState = agenda.mapIndexed { i, a -> "${i + 1}. ${a.title} (${listOf("대기", "진행 중", "완료")[a.state]})" }.joinToString("\n")
         val hasSpk = utts != null
@@ -1160,7 +1168,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         thread {
             try {
                 val md = Claude(Prefs.get(this, Prefs.CLAUDE_KEY)).minutes(sys, user)
-                ui.post { setMd(md); body.text = md; status.text = "검토 후 [볼트에 저장]하거나 [공유]하세요."; saveBtn.isEnabled = true; shareMin.isEnabled = true }
+                ui.post { setMd(md); body.text = md; status.text = (if (spkNote.isNotEmpty()) spkNote + "\n" else "") + "검토 후 [볼트에 저장]하거나 [공유]하세요."; saveBtn.isEnabled = true; shareMin.isEnabled = true }
             } catch (e: Exception) {
                 ui.post {
                     status.text = "회의록 작성 실패: ${e.message}\n실시간 기록만 저장할 수 있습니다."

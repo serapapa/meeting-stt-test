@@ -23,7 +23,10 @@ class Claude(private val key: String) {
         c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         val ok = c.responseCode in 200..299
         val s = (if (ok) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
-        if (!ok) throw IOException("Claude 응답 ${c.responseCode}: ${s.take(300)}")
+        if (!ok) {
+            val msg = try { JSONObject(s).optJSONObject("error")?.optString("message") } catch (_: Exception) { null }
+            throw IOException("Claude 응답 ${c.responseCode}: ${msg ?: s.take(300)}")
+        }
         val j = JSONObject(s)
         j.optJSONObject("usage")?.let { u ->
             lastUsage = "입력 ${u.optInt("input_tokens")} · 캐시읽기 ${u.optInt("cache_read_input_tokens")} · 캐시쓰기 ${u.optInt("cache_creation_input_tokens")} · 출력 ${u.optInt("output_tokens")}"
@@ -129,9 +132,9 @@ class Claude(private val key: String) {
     """.trimIndent())
 
     /** 화자 이름 붙이기·맥락 검증 (Sonnet: 긴 대화의 앞뒤 맥락을 봐야 해서). */
-    fun labelSpeakers(system: String, user: String): JSONObject {
+    fun labelSpeakers(system: String, user: String, model: String = "claude-sonnet-5-5"): JSONObject {
         val body = JSONObject()
-            .put("model", "claude-sonnet-5-5")
+            .put("model", model)
             .put("max_tokens", 4000)
             .put("system", system)
             .put("tools", JSONArray().put(speakerTool))
