@@ -48,12 +48,7 @@ class Claude(private val key: String) {
           "issues":{"type":"array","items":{"type":"string"},"description":"예외 사항·예상 쟁점 0~3개"}},
           "required":["chunk","badge","title","points","quote"]}},
        "agenda_done":{"type":"array","items":{"type":"integer"},"description":"대화상 마무리된 것으로 보이는 안건 번호"},
-       "next_queries":{"type":"array","items":{"type":"string"},"description":"다음 검색에 보탤 짧은 검색어 0~3개"},
-       "terms":{"type":"array","maxItems":3,"description":"대화에 새로 나온 특별한 용어·개념(전문용어, 기술 개념, 약어). 흔한 말은 넣지 않는다.","items":{"type":"object","properties":{
-          "term":{"type":"string","description":"대화에 나온 용어"},
-          "en_query":{"type":"string","description":"영어 웹 검색에 바로 쓸 검색어"},
-          "why":{"type":"string","description":"무엇을 찾아보면 좋은지 한 줄"}},
-          "required":["term","en_query"]}}},
+       "next_queries":{"type":"array","items":{"type":"string"},"description":"다음 검색에 보탤 짧은 검색어 0~3개"}},
       "required":["cards"]}}
     """.trimIndent())
 
@@ -85,6 +80,37 @@ class Claude(private val key: String) {
        "people":{"type":"array","items":{"type":"string"},"description":"참석자. '이름 직급 소속/역할' 형식, 모르는 부분은 빼기"}},
       "required":["name","scope","agenda","people"]}}
     """.trimIndent())
+
+    private val contextTool = JSONObject("""
+    {"name":"read_context","description":"지금 회의에서 논의 중인 맥락을 정리하고, 볼트 검색어와 웹 검색 추천을 만든다.",
+     "input_schema":{"type":"object","properties":{
+       "topic":{"type":"string","description":"지금 논의 중인 쟁점 한 줄"},
+       "vault_queries":{"type":"array","items":{"type":"string"},"description":"볼트(회의록·요구사항·질문 원장·이슈 등)에서 찾을 검색어 2~4개. 대화 단어를 그대로 쓰지 말고 문서에 실제로 적혀 있을 법한 정식 명칭·동의어·풀어쓴 표현으로."},
+       "web":{"type":"array","maxItems":3,"description":"웹에서 찾아보면 지금 논의에 도움이 될 주제 0~3개(기술 개념·표준·제품·사례·규정). 이미 추천한 주제는 빼고, 맥락상 의미 있을 때만.","items":{"type":"object","properties":{
+          "title":{"type":"string","description":"무엇을 찾는지 한국어로 짧게"},
+          "query":{"type":"string","description":"검색창에 그대로 넣을 검색어. 영어 자료가 나으면 영어로"},
+          "why":{"type":"string","description":"지금 대화와 어떻게 이어지는지 한 줄"}},
+          "required":["title","query","why"]}}},
+      "required":["topic","vault_queries","web"]}}
+    """.trimIndent())
+
+    /** 회의 중 맥락 읽기 (Haiku). */
+    fun readContext(system: String, user: String): JSONObject {
+        val body = JSONObject()
+            .put("model", "claude-haiku-5-5")
+            .put("max_tokens", 800)
+            .put("system", cachedSystem(system))
+            .put("tools", JSONArray().put(contextTool))
+            .put("tool_choice", JSONObject().put("type", "tool").put("name", "read_context"))
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", user)))
+        val r = post(body, 30000)
+        val content = r.getJSONArray("content")
+        for (i in 0 until content.length()) {
+            val b = content.getJSONObject(i)
+            if (b.optString("type") == "tool_use") return b.getJSONObject("input")
+        }
+        return JSONObject()
+    }
 
     /** 회의 정보 채우기 (캘린더 메모 풀기 / 신규 회의 대화에서 추정). Haiku 사용. */
     fun fillMeeting(system: String, user: String): JSONObject {

@@ -32,7 +32,16 @@ class LaunchTest {
         // 회의 화면 (인식기는 띄우지 않고 화면만)
         listOf("isNew", "inMeeting").forEach { f -> MainActivity::class.java.getDeclaredField(f).apply { isAccessible = true; setBoolean(a, true) } }
         call(a, "buildMeetingViews"); call(a, "layoutMeeting"); call(a, "renderAll")
+        // 검색 추천을 눌러 내장 구글 검색 띄우기
+        val terms = MainActivity::class.java.getDeclaredField("terms").apply { isAccessible = true }.get(a) as java.util.ArrayList<Any>
+        val t = MainActivity.Term("부하 테스트 기준", "load test concurrent users TPS", "동시 사용자 기준 논의")
+        terms.add(t)
+        MainActivity::class.java.getDeclaredField("selectedWeb").apply { isAccessible = true }.set(a, t)
+        call(a, "renderCards"); call(a, "renderDetail")
+        MainActivity::class.java.getDeclaredField("selectedWeb").apply { isAccessible = true }.set(a, null)
+        call(a, "renderDetail")
         call(a, "showEndNew")
+        call(a, "showMinutes")
         call(a, "showHome")
     }
 

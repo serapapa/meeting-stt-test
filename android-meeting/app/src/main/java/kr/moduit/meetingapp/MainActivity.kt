@@ -423,7 +423,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
 
     // ---------- 회의 화면 ----------
     private fun startMeeting() {
-        inMeeting = true; screen = "meeting"; terms.clear()
+        inMeeting = true; screen = "meeting"; terms.clear(); selectedWeb = null; topic = ""
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         lines.clear(); pending.setLength(0); lastPartial = ""; cards.clear(); selectedKey = null
         nextQueries = emptyList(); calls = 0; lastSentLen = 0; lastCallAt = 0; inFlight = false
@@ -456,6 +456,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
 
     /** 회의 화면 부품을 지금 색으로 만든다 (처음, 그리고 다크 모드가 바뀔 때). */
     private fun buildMeetingViews() {
+        webView?.destroy(); webView = null; webLoaded = ""
         agendaPanel = Panel(this, "안건")
         logPanel = Panel(this, "실시간 대화")
         cardsPanel = Panel(this, "추천 자료")
@@ -586,13 +587,13 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
     // ---------- 추천 자료 / 용어 (탭) ----------
     private fun renderCards() {
         val holder = cardsPanel.content; holder.removeAllViews()
-        cardsPanel.setTitleView(tabs(listOf("추천 자료 ${cards.size}", "용어 ${terms.size}"), cardTab) { cardTab = it; renderCards() }.let { t ->
+        cardsPanel.setTitleView(tabs(listOf("추천 자료 ${cards.size}", "검색 추천 ${terms.size}"), cardTab) { cardTab = it; renderCards() }.let { t ->
             hbox().apply { addView(t) }
         })
         cardsPanel.right.removeAllViews()
         cardsPanel.right.addView(tv(if (scope.isNotEmpty()) "${scope.substringAfterLast('/')} 안에서만" else "볼트 전체", 12f, C.SUB))
         if (cardTab == 1) { renderTerms(holder); return }
-        if (cards.isEmpty()) holder.addView(tv(if (index == null) "색인이 없어 자료 추천은 쉬어요 (용어 탭은 동작해요)" else "대화가 쌓이면 관련 자료를 찾아 보여 드려요.", 13f, C.DIM))
+        if (cards.isEmpty()) holder.addView(tv(if (index == null) "색인이 없어 자료 추천은 쉬어요 (검색 추천은 동작해요)" else "대화가 쌓이면 관련 자료를 찾아 보여 드려요.", 13f, C.DIM))
         val sel = selectedKey ?: cards.firstOrNull()?.key
         cards.take(6).forEachIndexed { i, c ->
             val on = c.key == sel
@@ -600,33 +601,66 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
             row.addView(num("${i + 1}", on))
             row.addView(chip(c.badge, if (on) "acc" else ""), lp(WRAP, WRAP).apply { rightMargin = dp(8) })
             row.addView(tv(c.title, 15f, C.TEXT, on).apply { maxLines = 2 }, lp(0, WRAP, 1f))
-            row.setOnClickListener { selectedKey = c.key; renderCards(); renderDetail() }
+            row.setOnClickListener { selectedKey = c.key; selectedWeb = null; renderCards(); renderDetail() }
             holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         }
     }
 
-    /** 특별한 용어·개념 → 누르면 구글 영어 검색. */
+    private var selectedWeb: Term? = null
+    private var webView: android.webkit.WebView? = null
+    private var webLoaded = ""
+
+    private fun searchUrl(q: String) = "https://www.google.com/search?q=" + URLEncoder.encode(q, "UTF-8")
+
+    /** 맥락에서 나온 검색 추천 → 누르면 아래 '선택한 내용' 칸에 구글 검색 결과를 바로 띄운다. */
     private fun renderTerms(holder: LinearLayout) {
-        if (terms.isEmpty()) holder.addView(tv("대화에 전문용어·개념이 나오면 영어 검색어를 추천해요.", 13f, C.DIM))
+        if (terms.isEmpty()) holder.addView(tv("논의 맥락에서 웹으로 찾아볼 만한 주제가 나오면 여기에 추천해요.", 13f, C.DIM))
         terms.forEach { t ->
-            val row = hbox().apply { background = rowBg(); setPadding(dp(12), dp(10), dp(12), dp(10)) }
+            val on = selectedWeb === t
+            val row = hbox().apply { background = rowBg(on); setPadding(dp(12), dp(10), dp(12), dp(10)) }
             val col = vbox()
             col.addView(tv(t.term, 15f, C.TEXT, true))
-            col.addView(tv("“${t.query}”", 13f, C.ACCTX))
+            col.addView(tv("🔍 ${t.query}", 13f, C.ACCTX))
             if (t.why.isNotBlank()) col.addView(tv(t.why, 12f, C.SUB).apply { maxLines = 2 })
             row.addView(col, lp(0, WRAP, 1f))
-            row.addView(chip("영어 검색 ↗", "acc"))
-            row.setOnClickListener {
-                val url = "https://www.google.com/search?hl=en&q=" + URLEncoder.encode(t.query, "UTF-8")
-                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) { toast("브라우저를 열지 못했어요") }
-            }
+            row.setOnClickListener { selectedWeb = t; selectedKey = null; renderCards(); renderDetail() }
             holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         }
+    }
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private fun ensureWebView(): android.webkit.WebView {
+        webView?.let { return it }
+        val w = android.webkit.WebView(this).apply {
+            settings.javaScriptEnabled = true; settings.domStorageEnabled = true
+            settings.isAlgorithmicDarkeningAllowed = C.dark
+            webViewClient = android.webkit.WebViewClient()   // 링크를 눌러도 앱 안에서 연다
+            visibility = View.GONE
+        }
+        detailPanel.root.addView(w, lp(MATCH, 0, 1f))
+        webView = w
+        return w
     }
 
     private fun renderDetail() {
         val holder = detailPanel.content; holder.removeAllViews()
         detailPanel.right.removeAllViews()
+        val web = selectedWeb
+        if (web != null) {
+            val w = ensureWebView()
+            detailPanel.header.text = "구글 검색"
+            detailPanel.setTitleView(tv("🔍 ${web.query}", 14f, C.TEXT, true).apply { maxLines = 1 })
+            detailPanel.right.addView(chip("브라우저로 ↗", "acc").apply {
+                setOnClickListener { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(w.url ?: searchUrl(web.query)))) } catch (_: Exception) {} }
+            })
+            detailPanel.right.addView(chip("닫기").apply { setOnClickListener { selectedWeb = null; renderCards(); renderDetail() } }, lp(WRAP, WRAP).apply { leftMargin = dp(6) })
+            detailPanel.scroll.visibility = View.GONE; w.visibility = View.VISIBLE
+            val url = searchUrl(web.query)
+            if (webLoaded != url) { webLoaded = url; w.loadUrl(url) }
+            return
+        }
+        webView?.visibility = View.GONE; detailPanel.scroll.visibility = View.VISIBLE
+        detailPanel.setTitleView(tv("선택한 내용", 14f, C.TEXT, true))
         val c = cards.firstOrNull { it.key == (selectedKey ?: cards.firstOrNull()?.key) }
         if (c == null) { holder.addView(tv("추천 자료를 누르면 여기에 합의·근거·예외가 나와요.", 13f, C.DIM)); return }
         c.opened = true
@@ -638,6 +672,14 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         if (c.quote.isNotBlank()) add(kv("근거 발췌", tv("“${c.quote}”", 14f, C.SUB)))
         if (c.issues.isNotEmpty()) add(kv("예외 · 쟁점", tv(c.issues.joinToString("\n") { "• $it" }, 15f, C.WARN), C.WARN))
         val chunk = index?.chunks?.getOrNull(c.chunkId)
+        // 근거 조각에 구글 드라이브·문서 링크가 있으면 바로 열 수 있게
+        val links = chunk?.let { Regex("https://(?:drive|docs)\\.google\\.com/[^\\s)\\]>\"']+").findAll(it.text).map { m -> m.value }.distinct().take(3).toList() } ?: emptyList()
+        if (links.isNotEmpty()) {
+            val col = vbox()
+            links.forEach { u -> col.addView(tv("📄 드라이브 문서 열기 ↗", 14f, C.ACCTX, true).apply {
+                setPadding(0, dp(2), 0, dp(2)); setOnClickListener { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } catch (_: Exception) {} } }) }
+            add(kv("드라이브", col))
+        }
         if (chunk != null) {
             val raw = tv(chunk.text, 14f, C.SUB).apply { visibility = View.GONE; background = box(C.SUNK, 10); setPadding(dp(12), dp(10), dp(12), dp(10)) }
             val more = tv("원문 조각 보기 ▾", 13f, C.ACCTX, true).apply { setPadding(dp(4), dp(8), 0, dp(6)) }
@@ -647,6 +689,8 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
     }
 
     // ---------- Claude 분석 ----------
+    private var topic = ""
+
     private fun maybeAnalyze() {
         val now = System.currentTimeMillis()
         if (inFlight || now - lastCallAt < 12000) return
@@ -657,19 +701,32 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         inFlight = true; lastCallAt = now; lastSentLen = text.length
         renderFooter()
         val window = text.takeLast(900)
-        val query = text.takeLast(350) + " " + nextQueries.joinToString(" ")
         val agendaState = agenda.mapIndexed { i, a -> "${i + 1}. ${a.title} (${listOf("대기", "진행 중", "완료")[a.state]})" }.joinToString("\n")
-        val knownTerms = terms.joinToString(", ") { it.term }.ifEmpty { "(없음)" }
+        val knownWeb = terms.joinToString(", ") { it.term }.ifEmpty { "(없음)" }
         val current = cards.take(6).joinToString("\n") { "- ${it.title} (C${it.chunkId})" }.ifEmpty { "(없음)" }
+        val prevTopic = topic
         thread {
             try {
-                val hits = idx?.search(query, 8, scope) ?: emptyList()
-                val cand = if (hits.isEmpty()) "(후보 없음 — cards는 빈 목록으로)" else hits.joinToString("\n\n") { h ->
+                val cl = Claude(Prefs.get(this, Prefs.CLAUDE_KEY))
+                // ① 맥락 읽기: 지금 쟁점 · 볼트 검색어 · 웹 검색 추천
+                val ctx = cl.readContext(systemPrompt(contextMode = true),
+                    "[이미 추천한 웹 검색] $knownWeb\n\n[직전 쟁점] ${prevTopic.ifEmpty { "(없음)" }}\n\n[안건 상태]\n${agendaState.ifEmpty { "(없음)" }}\n\n" +
+                    "[최근 대화 — 실시간 음성인식이라 오인식·띄어쓰기 오류가 많음. 끝부분이 가장 최근]\n$window")
+                val newTopic = ctx.optString("topic")
+                val qs = ctx.optJSONArray("vault_queries")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
+                ui.post { applyWeb(ctx); if (newTopic.isNotBlank()) topic = newTopic }
+                // ② 볼트 검색: 맥락 검색어마다 찾아 번갈아 섞기 (+ 최근 대화 원문 한 번)
+                val lists = (qs + (newTopic) + text.takeLast(250)).filter { it.isNotBlank() }.map { q -> idx?.search(q, 6, scope) ?: emptyList() }
+                val hits = ArrayList<VaultIndex.Hit>(); val seen = HashSet<Int>()
+                for (r in 0 until 6) for (l in lists) { val h = l.getOrNull(r) ?: continue; if (seen.add(h.chunk.id) && hits.size < 10) hits.add(h) }
+                if (hits.isEmpty()) { ui.post { inFlight = false; calls++; statusText = cl.lastUsage; renderFooter() }; return@thread }
+                val cand = hits.joinToString("\n\n") { h ->
                     "C${h.chunk.id} | ${h.note.path} | ${h.note.title}${if (h.chunk.head.isNotEmpty()) " > " + h.chunk.head else ""}${if (h.note.date.isNotEmpty()) " | " + h.note.date else ""}\n${h.chunk.text.take(800)}"
                 }
-                val user = "[이미 추천한 용어] $knownTerms\n\n[안건 상태]\n${agendaState.ifEmpty { "(없음)" }}\n\n[현재 카드]\n$current\n\n" +
+                // ③ 카드 고르기
+                val user = "[지금 쟁점] ${newTopic.ifEmpty { "(모름)" }}\n\n[안건 상태]\n${agendaState.ifEmpty { "(없음)" }}\n\n[현재 카드]\n$current\n\n" +
                     "[최근 대화 — 실시간 음성인식이라 오인식·띄어쓰기 오류가 많음. 끝부분이 가장 최근]\n$window\n\n[후보 근거 조각]\n$cand"
-                val res = Claude(Prefs.get(this, Prefs.CLAUDE_KEY)).let { cl -> cl.analyzeTurn(systemPrompt(), user).also { statusUsage = cl.lastUsage } }
+                val res = cl.analyzeTurn(systemPrompt(), user).also { statusUsage = cl.lastUsage }
                 ui.post { applyResult(res, hits.map { it.chunk.id }.toSet()); inFlight = false; calls++; renderFooter() }
             } catch (e: Exception) {
                 ui.post { inFlight = false; statusText = "분석 오류: ${e.message?.take(80)}"; renderFooter() }
@@ -677,9 +734,29 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         }
     }
 
+    /** 맥락에서 나온 웹 검색 추천을 맨 앞에 쌓는다 (같은 검색어는 한 번만). */
+    private fun applyWeb(ctx: JSONObject) {
+        val a = ctx.optJSONArray("web") ?: return
+        var added = false
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            val title = o.optString("title").trim(); val q = o.optString("query").trim()
+            if (title.isEmpty() || q.isEmpty() || terms.any { it.query.equals(q, true) || it.term == title }) continue
+            terms.add(0, Term(title, q, o.optString("why").trim())); added = true
+        }
+        while (terms.size > 10) terms.removeAt(terms.size - 1)
+        if (added) renderCards()
+    }
+
     private var statusUsage = ""
 
-    private fun systemPrompt(): String = """
+    private fun systemPrompt(contextMode: Boolean = false): String = (if (contextMode) """
+너는 라이언(유인우)의 회의 비서다. 실시간으로 받아 적은 회의 대화를 읽고, 지금 무엇을 논의하는지 맥락을 파악한다.
+- topic: 지금 쟁점을 한 줄로. 대화 단어 몇 개가 아니라 '무엇을 정하려는지'로 쓴다.
+- vault_queries: 라이언의 볼트에서 이 쟁점과 관련된 기존 결정·요구사항·질문·회의 기록을 찾을 검색어. 문서에 실제로 적혀 있을 법한 정식 명칭·동의어로.
+- web: 웹 자료가 실제로 도움이 될 때만(기술 개념·표준·제품·사례·규정). 대화에서 한 번 스친 단어가 아니라 지금 쟁점에 필요한 것. 영어 자료가 나으면 영어 검색어.
+- 음성인식 오인식(결제→결재, 이엠에스→EAMS, 포스트→호스트 등)은 문맥으로 해석한다.
+""" else """
 너는 라이언(유인우)의 회의 비서다. 회의 대화를 실시간으로 보면서, 라이언의 개인 아카이브(볼트)에서 지금 쟁점과 가장 관련 있는 자료를 골라 카드로 보여 준다.
 
 규칙:
@@ -693,8 +770,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
 - agenda_done: 대화상 마무리된 것으로 보이는 안건 번호(확실할 때만).
 - next_queries: 대화에 새로 나온 주제로 다음 검색에 보탤 짧은 검색어.
 - 음성인식 오인식(예: 결제→결재, 이엠에스→EAMS, 포스트→호스트)은 문맥으로 해석한다.
-- terms: 대화에 새로 나온 특별한 용어·개념(전문용어·기술 개념·약어)만. 영어 자료를 찾아볼 가치가 있을 때 영어 검색어(en_query)를 만든다. 흔한 말, 이미 [이미 추천한 용어]에 있는 것은 넣지 않는다.
-
+""") + """
 회의 정보:${if (isNew) "\n(예정에 없던 신규 회의라 이름·안건·참석자 정보가 없다. 대화 내용만으로 판단한다.)" else ""}
 - 회의 이름: $meetingName
 - 회의 범위(우선 폴더): ${scope.ifEmpty { "전체" }}
@@ -707,15 +783,6 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
 """.trimIndent()
 
     private fun applyResult(res: JSONObject, allowed: Set<Int>) {
-        res.optJSONArray("terms")?.let { a ->
-            for (i in 0 until a.length()) {
-                val o = a.optJSONObject(i) ?: continue
-                val term = o.optString("term").trim(); val q = o.optString("en_query").trim()
-                if (term.isEmpty() || q.isEmpty() || terms.any { it.term.equals(term, true) }) continue
-                terms.add(0, Term(term, q, o.optString("why").trim()))
-            }
-            while (terms.size > 6) terms.removeAt(terms.size - 1)
-        }
         val idx = index
         if (idx == null) {
             nextQueries = emptyList(); statusText = statusUsage; renderCards(); return
@@ -764,7 +831,22 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
         return sb.toString()
     }
 
+    /** 공유용 원문: 머리말 없이 시간과 문장만. */
+    private fun transcriptText(date: String): String =
+        "$meetingName — 실시간 기록 ($date)\n(음성인식 원문, 화자 미구분·오인식 포함)\n\n" +
+            lines.joinToString("\n") { "[${msLabel(it.ms)}] ${it.text}" }
+
+    /** 안드로이드 공유창 (카톡·메일·메모 등). */
+    private fun share(text: String, subject: String) {
+        if (text.isBlank()) { toast("공유할 내용이 없어요"); return }
+        val i = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"; putExtra(Intent.EXTRA_SUBJECT, subject); putExtra(Intent.EXTRA_TEXT, text)
+        }
+        try { startActivity(Intent.createChooser(i, "공유하기")) } catch (_: Exception) { toast("공유하지 못했어요") }
+    }
+
     private fun endMeeting() {
+        webView?.destroy(); webView = null; webLoaded = ""; selectedWeb = null
         recognizer?.stop()
         // 마지막으로 남은 임시 글자도 기록에 넣는다
         val tail = (pending.toString() + lastPartial).trim()
@@ -790,6 +872,7 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
         left.addView(makeBtn, lp(MATCH, dp(56)))
         val rawBtn = btn("입력 없이 원문 기록만 저장") {}
         left.addView(rawBtn, lp(MATCH, dp(48)).apply { topMargin = dp(8) })
+        left.addView(btn("원문 공유") { share(transcriptText(fmt.format(Date(meetingStart))), "실시간 기록 (${fmt.format(Date(meetingStart))})") }, lp(MATCH, dp(48)).apply { topMargin = dp(8) })
         val saveStatus = tv("", 13f, C.SUB).apply { setPadding(0, dp(8), 0, 0) }
         left.addView(saveStatus)
 
@@ -879,12 +962,13 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         root.addView(tv("회의록", 22f, C.TEXT, true))
         val status = tv("회의록을 작성하는 중입니다 (1~2분)…", 14f, C.SUB)
         root.addView(status)
-        val scroll = ScrollView(this)
+        val scroll = ScrollView(this).apply { background = box(C.PANEL, 16, 1); setPadding(dp(16), dp(12), dp(16), dp(12)) }
         val body = tv("", 15f, C.TEXT).apply { setTextIsSelectable(true) }
         scroll.addView(body)
-        root.addView(scroll, lp(MATCH, 0, 1f).apply { topMargin = dp(8); bottomMargin = dp(8) })
+        root.addView(scroll, lp(MATCH, 0, 1f).apply { topMargin = dp(8); bottomMargin = dp(12) })
         val row = hbox()
         var minutesMd = ""
+        val shareMin = btn("회의록 공유") { share(minutesMd, "$meetingName 회의록 ($date)") }.apply { isEnabled = false }
         val saveBtn = btn("볼트에 저장", primary = true) {}
         saveBtn.isEnabled = false
         saveBtn.setOnClickListener {
@@ -903,8 +987,12 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         }
         row.addView(saveBtn)
         row.addView(View(this), lp(dp(8), 1))
+        row.addView(shareMin)
+        row.addView(View(this), lp(dp(8), 1))
+        row.addView(btn("원문 공유") { share(transcriptText(date), "$meetingName 실시간 기록 ($date)") })
+        row.addView(View(this), lp(dp(8), 1))
         row.addView(btn("처음으로") { showHome(); if (indexFile.exists()) loadIndex() })
-        root.addView(row)
+        root.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) })
         setContentView(root)
 
         if (lines.isEmpty()) { status.text = "받아 적은 내용이 없어 회의록을 만들지 않았습니다."; return }
@@ -933,11 +1021,11 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         thread {
             try {
                 val md = Claude(Prefs.get(this, Prefs.CLAUDE_KEY)).minutes(sys, user)
-                ui.post { minutesMd = md; body.text = md; status.text = "검토 후 [볼트에 저장]을 눌러 주세요."; saveBtn.isEnabled = true }
+                ui.post { minutesMd = md; body.text = md; status.text = "검토 후 [볼트에 저장]하거나 [공유]하세요."; saveBtn.isEnabled = true; shareMin.isEnabled = true }
             } catch (e: Exception) {
                 ui.post {
                     status.text = "회의록 작성 실패: ${e.message}\n실시간 기록만 저장할 수 있습니다."
-                    minutesMd = transcriptMd(date); body.text = minutesMd; saveBtn.isEnabled = true
+                    minutesMd = transcriptMd(date); body.text = minutesMd; saveBtn.isEnabled = true; shareMin.isEnabled = true
                 }
             }
         }
