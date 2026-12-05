@@ -40,7 +40,8 @@ class MainActivity : Activity() {
     class Card(val key: String, var chunkId: Int, var badge: String, var title: String, var points: List<String>,
                var quote: String, var issues: List<String>, var score: Float, val path: String, val noteTitle: String,
                var opened: Boolean = false)
-    class Line(val ms: Long, val text: String, val filled: Boolean)
+    /** 받아 적은 한 덩어리. wt = 단어마다 화면에 처음 나타난 시각(회의 시작부터 ms). */
+    class Line(val ms: Long, val text: String, val filled: Boolean, val wt: LongArray = LongArray(0))
 
     private var meetingName = ""
     private var scope = ""
@@ -61,7 +62,7 @@ class MainActivity : Activity() {
     private var statusText = ""
     private var inMeeting = false
     private var isNew = false            // 예정 없던 신규 회의 → 끝날 때 정보 입력
-    class Term(val term: String, val query: String, val why: String)
+    class Term(val term: String, val query: String, val why: String, val at: Long = 0)
     private val terms = ArrayList<Term>()
 
     // 회의 화면 패널
@@ -86,6 +87,7 @@ class MainActivity : Activity() {
             try { crashFile.writeText(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA).format(Date()) + "\n" + android.util.Log.getStackTraceString(e)) } catch (_: Exception) {}
             prev?.uncaughtException(t, e)
         }
+        File(cacheDir, "meeting.pcm").delete()   // 지난번 남은 임시 소리가 있으면 지운다
         C.apply(this)
         setTheme(if (C.dark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
         applyBars()
@@ -432,7 +434,8 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         renderAll()
 
         meetingStart = System.currentTimeMillis()
-        recognizer = LiveRecognizer(this, null,
+        pcmFile.delete(); utts = null; speakerNames = emptyMap(); spkState = "none"
+        recognizer = LiveRecognizer(this, pcmFile,
             onPartial = { t -> ui.post { onPartial(t) } },
             onFinal = { t, ms -> ui.post { onFinal(t, ms) } },
             onStatus = { s -> ui.post { statusText = s; renderFooter() } })
@@ -533,17 +536,36 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
     }
 
     // ---------- 받아 적기 ----------
+    private val curTimes = ArrayList<Long>()    // 지금 임시 글자의 단어별 시각
+    private val pendTimes = ArrayList<Long>()   // pending 에 넘어간 단어들의 시각
+
+    private fun wordCount(t: String) = t.split(Regex("\\s+")).count { it.isNotEmpty() }
+
     private fun onPartial(t: String) {
+        val now = System.currentTimeMillis() - meetingStart
         if (lastPartial.isNotEmpty() && !t.startsWith(lastPartial.take(minOf(4, lastPartial.length)))) {
             pending.append(lastPartial).append(' ')
+            pendTimes.addAll(curTimes); curTimes.clear()
         }
+        val n = wordCount(t)
+        while (curTimes.size < n) curTimes.add(now)
+        while (curTimes.size > n) curTimes.removeAt(curTimes.size - 1)
         lastPartial = t
         renderLog()
     }
 
+    /** 확정 글자의 단어 수에 맞춰, 임시 글자 때 잰 단어 시각을 나눠 붙인다. */
+    private fun takeTimes(text: String, fallback: Long): LongArray {
+        val times = pendTimes + curTimes
+        pendTimes.clear(); curTimes.clear()
+        val n = wordCount(text)
+        return LongArray(n) { i -> if (times.isEmpty()) fallback else times[minOf(i * times.size / maxOf(n, 1), times.size - 1)] }
+    }
+
     private fun onFinal(t: String, ms: Long) {
         val text = if (t.isNotBlank()) t else (pending.toString() + lastPartial).trim()
-        if (text.isNotEmpty()) lines.add(Line(ms, text, t.isBlank()))
+        val wt = takeTimes(text, ms)
+        if (text.isNotEmpty()) lines.add(Line(ms, text, t.isBlank(), wt))
         pending.setLength(0); lastPartial = ""
         renderLog(); renderFooter()
     }
@@ -633,7 +655,10 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
             val on = selectedWeb === t
             val row = hbox().apply { background = rowBg(on); setPadding(dp(12), dp(10), dp(12), dp(10)) }
             val col = vbox()
-            col.addView(tv(t.term, 15f, C.TEXT, true))
+            val head = hbox()
+            head.addView(tv(t.term, 15f, C.TEXT, true), lp(0, WRAP, 1f))
+            head.addView(tv(msLabel(t.at).substring(3), 12f, C.DIM))
+            col.addView(head)
             col.addView(tv("🔍 ${t.query}", 13f, C.ACCTX))
             if (t.why.isNotBlank()) col.addView(tv(t.why, 12f, C.SUB).apply { maxLines = 2 })
             row.addView(col, lp(0, WRAP, 1f))
@@ -716,7 +741,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         renderFooter()
         val window = text.takeLast(900)
         val agendaState = agenda.mapIndexed { i, a -> "${i + 1}. ${a.title} (${listOf("대기", "진행 중", "완료")[a.state]})" }.joinToString("\n")
-        val knownWeb = terms.joinToString(", ") { it.term }.ifEmpty { "(없음)" }
+        val knownWeb = terms.take(8).joinToString(", ") { it.query }.ifEmpty { "(없음)" }
         val current = cards.take(6).joinToString("\n") { "- ${it.title} (C${it.chunkId})" }.ifEmpty { "(없음)" }
         val prevTopic = topic
         thread {
@@ -724,7 +749,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
                 val cl = Claude(Prefs.get(this, Prefs.CLAUDE_KEY))
                 // ① 맥락 읽기: 지금 쟁점 · 볼트 검색어 · 웹 검색 추천
                 val ctx = cl.readContext(systemPrompt(contextMode = true),
-                    "[이미 추천한 웹 검색] $knownWeb\n\n[직전 쟁점] ${prevTopic.ifEmpty { "(없음)" }}\n\n[안건 상태]\n${agendaState.ifEmpty { "(없음)" }}\n\n" +
+                    "[최근 웹 검색] $knownWeb\n\n[직전 쟁점] ${prevTopic.ifEmpty { "(없음)" }}\n\n[안건 상태]\n${agendaState.ifEmpty { "(없음)" }}\n\n" +
                     "[최근 대화 — 실시간 음성인식이라 오인식·띄어쓰기 오류가 많음. 끝부분이 가장 최근]\n$window")
                 val newTopic = ctx.optString("topic")
                 val qs = ctx.optJSONArray("vault_queries")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
@@ -769,10 +794,10 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         for (i in 0 until a.length()) {
             val o = a.optJSONObject(i) ?: continue
             val title = o.optString("title").trim(); val q = o.optString("query").trim()
-            if (title.isEmpty() || q.isEmpty() || terms.any { it.query.equals(q, true) || it.term == title }) continue
-            terms.add(0, Term(title, q, o.optString("why").trim())); added = true
+            if (title.isEmpty() || q.isEmpty() || terms.take(8).any { it.query.equals(q, true) }) continue
+            terms.add(0, Term(title, q, o.optString("why").trim(), System.currentTimeMillis() - meetingStart)); added = true
         }
-        while (terms.size > 10) terms.removeAt(terms.size - 1)
+        while (terms.size > 40) terms.removeAt(terms.size - 1)   // 최신이 맨 위, 오래된 것부터 밀려남
         if (added) renderCards()
     }
 
@@ -782,7 +807,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
 너는 라이언(유인우)의 회의 비서다. 실시간으로 받아 적은 회의 대화를 읽고, 지금 무엇을 논의하는지 맥락을 파악한다.
 - topic: 지금 쟁점을 한 줄로. 대화 단어 몇 개가 아니라 '무엇을 정하려는지'로 쓴다.
 - vault_queries: 라이언의 볼트에서 이 쟁점과 관련된 기존 결정·요구사항·질문·회의 기록을 찾을 검색어. 문서에 실제로 적혀 있을 법한 정식 명칭·동의어로.
-- web: 웹 자료가 실제로 도움이 될 때만(기술 개념·표준·제품·사례·규정). 대화에서 한 번 스친 단어가 아니라 지금 쟁점에 필요한 것. 영어 자료가 나으면 영어 검색어.
+- web: 매번 지금 쟁점에 맞는 웹 검색 1~3개를 만든다(기술 개념·표준·제품·사례·규정·비교). 대화에서 한 번 스친 단어가 아니라 지금 쟁점을 판단하는 데 필요한 것. 쟁점이 같아도 아직 안 본 각도(다른 개념·사례·비교)로 새로 만든다. [최근 웹 검색]과 같은 검색어는 다시 내지 않는다. 영어 자료가 나으면 영어 검색어.
 - 음성인식 오인식(결제→결재, 이엠에스→EAMS, 포스트→호스트 등)은 문맥으로 해석한다.
 """ else """
 너는 라이언(유인우)의 회의 비서다. 회의 대화를 실시간으로 보면서, 라이언의 개인 아카이브(볼트)에서 지금 쟁점과 가장 관련 있는 자료를 골라 카드로 보여 준다.
@@ -854,16 +879,86 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
     private fun transcriptMd(date: String): String {
         val sb = StringBuilder()
         sb.append("---\ntype: 회의기록\ndate: $date\nmeeting: $meetingName\nscope: ${scope.ifEmpty { "전체" }}\n")
-        sb.append("source: 회의 비서 앱 실시간 인식(안드로이드 시스템 인텔리전스), 화자 미구분, 오인식 포함\n---\n\n")
+        sb.append("source: 회의 비서 앱 실시간 인식(안드로이드 시스템 인텔리전스), ${if (utts != null) "화자는 기기에서 목소리로 나눈 뒤 Claude가 맥락으로 확인" else "화자 미구분"}, 오인식 포함\n---\n\n")
         sb.append("# $meetingName — 실시간 기록 ($date)\n\n")
-        for (l in lines) sb.append("[${msLabel(l.ms)}]${if (l.filled) " (임시 글자로 보완)" else ""} ${l.text}\n\n")
+        val u = utts
+        if (u != null) for (x in u) sb.append("[${msLabel(x.ms)}] **${spkLabel(x.spk)}**: ${x.text}\n\n")
+        else for (l in lines) sb.append("[${msLabel(l.ms)}]${if (l.filled) " (임시 글자로 보완)" else ""} ${l.text}\n\n")
         return sb.toString()
+    }
+
+    // ---------- 회의 후 화자 구분: 목소리(기기 안) → Claude 맥락 검증 ----------
+    private val pcmFile by lazy { File(cacheDir, "meeting.pcm") }   // 화자 분리용 임시 소리 — 분석 뒤 바로 지움
+    private var utts: List<Speakers.Utt>? = null
+    private var speakerNames: Map<Int, String> = emptyMap()
+    @Volatile private var spkState = "none"      // none / running / done / failed
+    @Volatile private var spkProgress = ""
+    private val spkWaiters = ArrayList<() -> Unit>()
+
+    private fun spkLabel(id: Int) = speakerNames[id]?.takeIf { it.isNotBlank() } ?: "화자${id + 1}"
+
+    private fun startSpeakerWork() {
+        if (lines.isEmpty() || !pcmFile.exists()) { spkState = "failed"; pcmFile.delete(); return }
+        spkState = "running"; spkProgress = "목소리로 화자 나누는 중…"
+        val snapshot = ArrayList(lines)
+        val key = Prefs.get(this, Prefs.CLAUDE_KEY)
+        thread {
+            try {
+                val segs = Speakers.diarize(this, pcmFile) { p -> spkProgress = p }
+                pcmFile.delete()
+                if (segs.isEmpty()) throw IllegalStateException("나눌 목소리 구간이 없어요")
+                val u = Speakers.assign(snapshot, segs).toMutableList()
+                var names = emptyMap<Int, String>()
+                if (key.isNotEmpty() && u.size > 1) {
+                    spkProgress = "대화 맥락으로 화자 확인하는 중…"
+                    val all = u.mapIndexed { i, x -> "[$i] S${x.spk + 1}: ${x.text}" }
+                    val body = if (all.sumOf { it.length } > 60000) all.take(250) + listOf("…(중략)…") + all.takeLast(250) else all
+                    val sys = """
+너는 라이언(유인우, 수행사 KSA의 PM·기획PL)의 회의록 보조다. 회의 녹음을 목소리로 화자를 나눈 결과(S1, S2 …)와 음성인식 글자를 받는다.
+- 목소리 구분은 대체로 맞지만, 짧은 맞장구·말 겹침·화자 바뀌는 경계에서 틀린다.
+- names: 참석자 목록·호칭(예: "김팀장님")·자기소개·역할에 맞는 발언으로 확신할 때만 이름을 붙인다. 모르면 역할이나 빈 문자열.
+- 같은 사람이 두 번호로 나뉜 것이 분명하면 same_as 로 묶는다.
+- fixes: 질문과 답이 같은 화자로 붙는 등 맥락상 분명히 틀린 문장만 고친다. 애매하면 고치지 않는다.
+- 음성인식 오인식(이엠에스→EAMS 등)은 문맥으로 해석한다.
+""".trimIndent()
+                    val user = "회의: $meetingName\n참석자:\n${participants.ifBlank { "(미입력)" }}\n\n화자 나눈 대화:\n" + body.joinToString("\n")
+                    val res = Claude(key).labelSpeakers(sys, user)
+                    val m = HashMap<Int, String>(); val same = HashMap<Int, Int>()
+                    res.optJSONArray("names")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
+                        val id = o.optInt("id") - 1; m[id] = o.optString("name"); val sa = o.optInt("same_as", 0); if (sa > 0) same[id] = sa - 1 } }
+                    res.optJSONArray("fixes")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
+                        u.getOrNull(o.optInt("i", -1))?.spk = o.optInt("id") - 1 } }
+                    for (x in u) same[x.spk]?.let { x.spk = it }
+                    names = m
+                }
+                // 화자 수정 뒤 같은 화자 연속 문장은 합친다
+                val merged = ArrayList<Speakers.Utt>()
+                for (x in u) if (merged.isNotEmpty() && merged.last().spk == x.spk) {
+                    val l = merged.removeAt(merged.size - 1); merged.add(Speakers.Utt(l.ms, l.spk, l.text + " " + x.text))
+                } else merged.add(x)
+                ui.post { utts = merged; speakerNames = names; spkState = "done"; flushSpk() }
+            } catch (e: Throwable) {
+                pcmFile.delete()
+                ui.post { spkState = "failed"; spkProgress = "화자 구분 실패: ${e.message?.take(80)}"; flushSpk() }
+            }
+        }
+    }
+
+    private fun flushSpk() { val w = ArrayList(spkWaiters); spkWaiters.clear(); w.forEach { it() } }
+
+    /** 화자 구분이 끝나면(또는 실패하면) 실행. */
+    private fun whenSpeakersReady(cb: () -> Unit) { if (spkState == "running") spkWaiters.add(cb) else cb() }
+
+    /** 회의록·저장·공유에 쓰는 대화: 화자 구분이 됐으면 화자별, 아니면 시간별. */
+    private fun dialogue(): String {
+        val u = utts
+        return if (u != null) u.joinToString("\n") { "[${msLabel(it.ms)}] ${spkLabel(it.spk)}: ${it.text}" }
+        else lines.joinToString("\n") { "[${msLabel(it.ms)}] ${it.text}" }
     }
 
     /** 공유용 원문: 머리말 없이 시간과 문장만. */
     private fun transcriptText(date: String): String =
-        "$meetingName — 실시간 기록 ($date)\n(음성인식 원문, 화자 미구분·오인식 포함)\n\n" +
-            lines.joinToString("\n") { "[${msLabel(it.ms)}] ${it.text}" }
+        "$meetingName — 실시간 기록 ($date)\n(음성인식 원문${if (utts != null) ", 화자는 목소리로 나눈 뒤 맥락으로 확인" else ", 화자 미구분"}·오인식 포함)\n\n" + dialogue()
 
     /** 안드로이드 공유창 (카톡·메일·메모 등). */
     private fun share(text: String, subject: String) {
@@ -879,9 +974,11 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
         recognizer?.stop()
         // 마지막으로 남은 임시 글자도 기록에 넣는다
         val tail = (pending.toString() + lastPartial).trim()
-        if (tail.isNotEmpty()) lines.add(Line(System.currentTimeMillis() - meetingStart, tail, true))
+        val endMs = System.currentTimeMillis() - meetingStart
+        if (tail.isNotEmpty()) lines.add(Line(endMs, tail, true, takeTimes(tail, endMs)))
         pending.setLength(0); lastPartial = ""
         inMeeting = false
+        startSpeakerWork()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (isNew) showEndNew() else showMinutes()
     }
@@ -1025,17 +1122,31 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         setContentView(root)
 
         if (lines.isEmpty()) { status.text = "받아 적은 내용이 없어 회의록을 만들지 않았습니다."; return }
+        // 화자 구분이 끝날 때까지 진행 상황을 보여 주고, 끝나면 회의록을 쓴다
+        val poll = object : Runnable { override fun run() {
+            if (screen != "minutes" || spkState != "running") return
+            status.text = spkProgress + "\n(화자 구분이 끝나면 회의록을 작성해요)"; ui.postDelayed(this, 700)
+        } }
+        ui.post(poll)
+        whenSpeakersReady { if (screen == "minutes") writeMinutes(date, status, body, saveBtn, shareMin) { minutesMd = it } }
+    }
+
+    private fun writeMinutes(date: String, status: TextView, body: TextView, saveBtn: android.widget.Button, shareMin: android.widget.Button, setMd: (String) -> Unit) {
+        status.text = (if (spkState == "failed") spkProgress.ifEmpty { "화자 구분 없이" } + "\n" else "") + "회의록을 작성하는 중입니다 (1~2분)…"
         val opened = cards.filter { it.opened }.joinToString("\n") { "- ${it.title} — ${it.path}" }.ifEmpty { "(없음)" }
         val agendaState = agenda.mapIndexed { i, a -> "${i + 1}. ${a.title} (${listOf("대기", "진행 중", "완료")[a.state]})" }.joinToString("\n")
+        val hasSpk = utts != null
         val sys = """
 너는 라이언(유인우, 수행사 KSA의 PM·기획PL)의 회의록 작성 보조다. 회의 비서 앱이 실시간 음성인식으로 받아 적은 기록을 바탕으로 회의록을 마크다운으로 쓴다.
 
 규칙:
 - 기록에 없는 결정·담당자·수치·일정은 만들지 않는다. 모르면 '미정'으로 쓴다.
 - 음성인식 오인식(결제→결재, 이엠에스→EAMS, 포스트→호스트 등)은 문맥과 참고 자료로 바로잡는다.
-- 기록에는 화자 표시가 없다. 발언 주체가 맥락상 분명할 때만 [수행사]/[현업]처럼 적고, 아니면 주체 없이 쓴다.
+""".trimIndent() + "\n" + (if (hasSpk)
+            "- 기록의 화자는 기기에서 목소리로 나눈 뒤 맥락으로 확인한 것이다. 발언은 `[소속 : 이름 직함]` 형식으로 적되, '화자3'처럼 이름을 모르는 화자는 맥락상 분명할 때만 역할로 적는다."
+        else "- 기록에는 화자 표시가 없다. 발언 주체가 맥락상 분명할 때만 [수행사]/[현업]처럼 적고, 아니면 주체 없이 쓴다.") + "\n" + """
 - 형식 (기존 EAMS 회의록과 같게):
-  1) 머리말: type: 회의록 / project / date / attendees / source: 회의 비서 앱 실시간 기록(화자 미구분) / tags
+  1) 머리말: type: 회의록 / project / date / attendees / source: 회의 비서 앱 실시간 기록(${if (hasSpk) "화자 자동 구분" else "화자 미구분"}) / tags
   2) # 제목 (날짜 + 회의명 — 핵심 주제)
   3) 인용 블록: 일시, 참석, 안건
   4) 안건·주제별 '질문형 소제목 + 개조식 내용'
@@ -1045,16 +1156,15 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
 - 마크다운 본문만 출력한다. 앞뒤 설명을 붙이지 않는다.
 """.trimIndent()
         val user = "회의 이름: $meetingName\n날짜: $date\n회의 범위: ${scope.ifEmpty { "전체" }}\n참석자:\n${participants.ifBlank { "(미입력)" }}\n\n" +
-            "안건과 상태:\n${agendaState.ifEmpty { "(없음)" }}\n\n회의 중 열어 본 자료:\n$opened\n\n실시간 기록:\n" +
-            lines.joinToString("\n") { "[${msLabel(it.ms)}] ${it.text}" }
+            "안건과 상태:\n${agendaState.ifEmpty { "(없음)" }}\n\n회의 중 열어 본 자료:\n$opened\n\n실시간 기록${if (hasSpk) "(화자 구분)" else ""}:\n" + dialogue()
         thread {
             try {
                 val md = Claude(Prefs.get(this, Prefs.CLAUDE_KEY)).minutes(sys, user)
-                ui.post { minutesMd = md; body.text = md; status.text = "검토 후 [볼트에 저장]하거나 [공유]하세요."; saveBtn.isEnabled = true; shareMin.isEnabled = true }
+                ui.post { setMd(md); body.text = md; status.text = "검토 후 [볼트에 저장]하거나 [공유]하세요."; saveBtn.isEnabled = true; shareMin.isEnabled = true }
             } catch (e: Exception) {
                 ui.post {
                     status.text = "회의록 작성 실패: ${e.message}\n실시간 기록만 저장할 수 있습니다."
-                    minutesMd = transcriptMd(date); body.text = minutesMd; saveBtn.isEnabled = true; shareMin.isEnabled = true
+                    val t = transcriptMd(date); setMd(t); body.text = t; saveBtn.isEnabled = true; shareMin.isEnabled = true
                 }
             }
         }

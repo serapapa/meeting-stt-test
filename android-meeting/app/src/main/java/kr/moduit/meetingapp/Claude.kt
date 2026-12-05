@@ -87,7 +87,7 @@ class Claude(private val key: String) {
      "input_schema":{"type":"object","properties":{
        "topic":{"type":"string","description":"지금 논의 중인 쟁점 한 줄"},
        "vault_queries":{"type":"array","items":{"type":"string"},"description":"볼트(회의록·요구사항·질문 원장·이슈 등)에서 찾을 검색어 2~4개. 대화 단어를 그대로 쓰지 말고 문서에 실제로 적혀 있을 법한 정식 명칭·동의어·풀어쓴 표현으로."},
-       "web":{"type":"array","maxItems":3,"description":"웹에서 찾아보면 지금 논의에 도움이 될 주제 0~3개(기술 개념·표준·제품·사례·규정). 이미 추천한 주제는 빼고, 맥락상 의미 있을 때만.","items":{"type":"object","properties":{
+       "web":{"type":"array","maxItems":3,"description":"지금 쟁점에 맞는 웹 검색 주제 1~3개(기술 개념·표준·제품·사례·규정·비교). 최근 웹 검색과 같은 검색어는 빼고 새 각도로.","items":{"type":"object","properties":{
           "title":{"type":"string","description":"무엇을 찾는지 한국어로 짧게"},
           "query":{"type":"string","description":"검색창에 그대로 넣을 검색어. 영어 자료가 나으면 영어로"},
           "why":{"type":"string","description":"지금 대화와 어떻게 이어지는지 한 줄"}},
@@ -105,6 +105,39 @@ class Claude(private val key: String) {
             .put("tool_choice", JSONObject().put("type", "tool").put("name", "read_context"))
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", user)))
         val r = post(body, 30000)
+        val content = r.getJSONArray("content")
+        for (i in 0 until content.length()) {
+            val b = content.getJSONObject(i)
+            if (b.optString("type") == "tool_use") return b.getJSONObject("input")
+        }
+        return JSONObject()
+    }
+
+    private val speakerTool = JSONObject("""
+    {"name":"label_speakers","description":"목소리로 나눈 화자(S1, S2 …)에 이름을 붙이고, 맥락상 화자가 잘못 붙은 문장을 바로잡는다.",
+     "input_schema":{"type":"object","properties":{
+       "names":{"type":"array","items":{"type":"object","properties":{
+          "id":{"type":"integer","description":"화자 번호 (S3 이면 3)"},
+          "name":{"type":"string","description":"참석자 목록·호칭·발언 내용으로 확신할 때만 이름(예: '유인우 부장'), 아니면 역할(예: '현업 담당자') 또는 빈 문자열"},
+          "same_as":{"type":"integer","description":"다른 화자와 같은 사람으로 보이면 그 번호, 아니면 0"}},
+          "required":["id","name"]}},
+       "fixes":{"type":"array","items":{"type":"object","properties":{
+          "i":{"type":"integer","description":"문장 번호"},
+          "id":{"type":"integer","description":"맞는 화자 번호"}},
+          "required":["i","id"]},"description":"질문-답처럼 맥락상 화자가 분명히 틀린 문장만"}},
+      "required":["names","fixes"]}}
+    """.trimIndent())
+
+    /** 화자 이름 붙이기·맥락 검증 (Sonnet: 긴 대화의 앞뒤 맥락을 봐야 해서). */
+    fun labelSpeakers(system: String, user: String): JSONObject {
+        val body = JSONObject()
+            .put("model", "claude-sonnet-5-5")
+            .put("max_tokens", 4000)
+            .put("system", system)
+            .put("tools", JSONArray().put(speakerTool))
+            .put("tool_choice", JSONObject().put("type", "tool").put("name", "label_speakers"))
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", user)))
+        val r = post(body, 180000)
         val content = r.getJSONArray("content")
         for (i in 0 until content.length()) {
             val b = content.getJSONObject(i)

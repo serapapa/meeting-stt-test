@@ -15,6 +15,7 @@
         android:label="회의 비서"
         android:icon="@android:drawable/ic_btn_speak_now"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
             android:name=".MainActivity"
