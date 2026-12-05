@@ -20,6 +20,8 @@ object Processor {
     private val lastStatus = HashMap<Long, String>()
     private val ui = Handler(Looper.getMainLooper())
     private val running = HashSet<Long>()
+    /** 같은 프로젝트 최근 회의록 3건 본문 (볼트 색인에서 — MainActivity 가 채워 줌) */
+    var priorMinutes: ((Meeting) -> String)? = null
 
     private fun changed(c: Context, m: Meeting, save: Boolean = true) {
         if (save) MeetingStore.save(c, m)
@@ -48,16 +50,13 @@ object Processor {
                 }
                 pcm.delete()
                 if (segs.isEmpty()) throw IllegalStateException("나눌 목소리 구간이 없어요")
-                val u = Speakers.assign(m.lines, segs).toMutableList()
-                m.progress = 82; m.stage = "대화 맥락으로 화자 이름 붙이는 중"; changed(c, m)
-                nameSpeakers(c, m, u)
-                m.utts = ArrayList(merge(u))
-                m.status = "speakers"; m.progress = 100; m.stage = ""
-                changed(c, m)
-                MinutesService.finish(c, "화자별 텍스트 완성", "${m.name} — 화자를 확인하고 [회의록 작성]을 누르세요", m.id, 0)
+                m.utts = ArrayList(merge(Speakers.assign(m.lines, segs)))
+                m.progress = 82; changed(c, m)
+                mapNow(c, m)
+                MinutesService.finish(c, "화자별 텍스트 완성", "${m.name} — 화자 매핑을 확인하고 회의록 초안을 만드세요", m.id, 0)
             } catch (e: Throwable) {
                 pcm.delete()
-                m.status = "speakers"; m.progress = 100; m.stage = ""
+                m.status = "mapping"; m.progress = 100; m.stage = ""
                 m.note = "화자 구분 실패: ${e.message?.take(300)} — 받아 적은 그대로 보여 드려요"
                 changed(c, m)
                 MinutesService.finish(c, "텍스트 전환 끝 (화자 구분 실패)", "${m.name} — 받아 적은 그대로 회의록을 만들 수 있어요", m.id, 0)
@@ -73,32 +72,52 @@ object Processor {
         return out
     }
 
-    private fun nameSpeakers(c: Context, m: Meeting, u: MutableList<Speakers.Utt>) {
-        val key = Prefs.get(c, Prefs.CLAUDE_KEY)
-        if (key.isEmpty() || u.size < 2) return
-        val all = u.mapIndexed { i, x -> "[$i] S${x.spk + 1}: ${x.text}" }
-        val body = if (all.sumOf { it.length } > 60000) all.take(250) + listOf("…(중략)…") + all.takeLast(250) else all
-        val sys = """
-너는 라이언(유인우, 수행사 KSA의 PM·기획PL)의 회의록 보조다. 회의 녹음을 목소리로 화자를 나눈 결과(S1, S2 …)와 음성인식 글자를 받는다.
-- 목소리 구분은 대체로 맞지만, 짧은 맞장구·말 겹침·화자 바뀌는 경계에서 틀린다.
-- names: 참석자 목록·호칭(예: "김팀장님")·자기소개·역할에 맞는 발언으로 확신할 때만 '이름 직함'을 붙인다. 모르면 빈 문자열.
-- 같은 사람이 두 번호로 나뉜 것이 분명하면 same_as 로 묶는다.
-- fixes: 질문과 답이 같은 화자로 붙는 등 맥락상 분명히 틀린 문장만 고친다. 애매하면 고치지 않는다.
-""".trimIndent()
-        val user = "회의: ${m.name}\n참석자:\n${m.participants.ifBlank { "(미입력)" }}\n\n화자 나눈 대화:\n" + body.joinToString("\n")
-        val res = try { Claude(key).labelSpeakers(sys, user) } catch (e: Exception) {
-            val first = e.message?.take(200)
-            try { Claude(key).labelSpeakers(sys, user, "claude-haiku-5-5") } catch (e2: Exception) {
-                m.note = "화자 이름은 못 붙였어요 ($first / ${e2.message?.take(150)}) — 화자를 눌러 직접 지정해 주세요"; JSONObject()
-            }
+    /** 삼성 녹음기에서 가져온 회의: 바로 화자 매핑 추천. */
+    fun map(ctx: Context, m: Meeting) {
+        val c = ctx.applicationContext
+        synchronized(running) { running.add(m.id) }
+        m.status = "converting"; m.progress = 85; changed(c, m)
+        MinutesService.start(c, "${m.name} — 화자 매핑 추천 중")
+        thread {
+            try { mapNow(c, m); MinutesService.finish(c, "화자 매핑 추천 완료", "${m.name} — 확인하고 회의록 초안을 만드세요", m.id, 0) }
+            catch (e: Throwable) { m.status = "mapping"; m.note = "매핑 추천 실패: ${e.message?.take(200)}"; changed(c, m); MinutesService.finish(c, "화자 매핑 실패", m.name, m.id, 0) }
+            finally { synchronized(running) { running.remove(m.id) } }
         }
-        val same = HashMap<Int, Int>()
-        res.optJSONArray("names")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
-            val id = o.optInt("id") - 1; val n = o.optString("name"); if (n.isNotBlank()) m.names[id] = n
-            val sa = o.optInt("same_as", 0); if (sa > 0) same[id] = sa - 1 } }
-        res.optJSONArray("fixes")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
-            u.getOrNull(o.optInt("i", -1))?.spk = o.optInt("id") - 1 } }
-        for (x in u) same[x.spk]?.let { x.spk = it }
+    }
+
+    /**
+     * 화자 매핑 추천: 이번 대화 맥락 + 같은 프로젝트 최근 회의록 3건을 대조해 "화자 N → 소속 : 이름 직급".
+     * 확실하지 않은 것은 추측하지 않고 질문으로 남긴다.
+     */
+    private fun mapNow(c: Context, m: Meeting) {
+        m.stage = "이전 회의록과 대조해 화자 추천 중"; m.progress = 88; changed(c, m)
+        val key = Prefs.get(c, Prefs.CLAUDE_KEY)
+        val u = m.utts
+        if (key.isEmpty() || u == null || u.isEmpty()) { m.status = "mapping"; m.progress = 100; m.stage = ""; changed(c, m); return }
+        val all = u.mapIndexed { i, x -> "[$i] S${x.spk + 1} ${msLabel(x.ms)}: ${x.text}" }
+        val body = if (all.sumOf { it.length } > 60000) all.take(250) + listOf("…(중략)…") + all.takeLast(250) else all
+        val prior = priorMinutes?.invoke(m).orEmpty()
+        val sys = """
+너는 라이언(유인우, 수행사 KSA의 PM·기획PL)의 회의록 보조다. 화자 번호(S1, S2 …)로만 나뉜 회의 기록을 받아, 각 화자가 누구인지 추천한다.
+- 근거: 이번 대화의 맥락(호칭·자기소개·역할·누가 질문하고 누가 답하는지), 참석자 목록, 같은 프로젝트의 이전 회의록(사람마다 맡은 역할·주제·말투).
+- 표기: '소속 : 이름 직급' (예: 'EAMS 현업 : 최영민 차장', '수행사 : 유인우 부장'). 이름을 모르면 팀 이름만(예: 'AS보안팀').
+- conf: 확실(호칭·자기소개 등 분명한 근거) / 높음(역할·주제가 이전 회의록과 일치) / 확인 필요.
+- 확실하지 않으면 추측하지 말고 questions 로 라이언에게 묻는다. 화자 전체가 불분명하면 spk 에 그 번호, 특정 발언의 화자가 이상하면 spk=0 과 발언 번호 i.
+- 이 회의에서 'PL'은 현업 PM을 뜻한다. '이해'는 EA(EAMS)를 잘못 받아 적은 것이다.
+""".trimIndent()
+        val user = "회의: ${m.name} ${m.round}\n참석자(준비 때 입력):\n${m.participants.ifBlank { "(미입력)" }}\n\n" +
+            "같은 프로젝트 최근 회의록:\n${prior.ifBlank { "(없음)" }}\n\n화자 번호로 나뉜 이번 대화:\n" + body.joinToString("\n")
+        val res = Claude(key, "map", m.id).mapSpeakers(sys, user)
+        m.mapping.clear(); m.questions.clear()
+        res.optJSONArray("mapping")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
+            val id = o.optInt("id") - 1; val who = o.optString("who"); val conf = o.optString("conf")
+            m.mapping.add(Meeting.SpkMap(id, who, o.optString("why"), conf))
+            if (who.isNotBlank() && conf != "확인 필요") m.names[id] = who } }
+        res.optJSONArray("questions")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
+            val ops = o.optJSONArray("options"); val sp = o.optInt("spk", 0)
+            m.questions.add(Meeting.Question(if (sp > 0) -sp else o.optInt("i"), o.optString("ask"), (0 until (ops?.length() ?: 0)).map { ops!!.optString(it) })) } }
+        m.status = "mapping"; m.progress = 100; m.stage = ""
+        changed(c, m)
     }
 
     // ---------- ② 주제별 회의록 정리 (EAMS 회의록 양식) ----------
@@ -111,9 +130,9 @@ object Processor {
     fun write(ctx: Context, m: Meeting) {
         val c = ctx.applicationContext
         val key = Prefs.get(c, Prefs.CLAUDE_KEY)
-        if (key.isEmpty()) { m.minutes = transcriptMd(m); m.status = "done"; m.note = "Claude 키가 없어 실시간 기록만 넣었어요"; changed(c, m); return }
+        if (key.isEmpty()) { m.minutes = transcriptMd(m); m.status = "draft"; m.note = "Claude 키가 없어 실시간 기록만 넣었어요"; changed(c, m); return }
         synchronized(running) { running.add(m.id) }
-        m.status = "writing"; m.progress = 0; m.stage = "EAMS 회의록 양식으로 주제별 정리 중"; m.minutes = ""
+        m.status = "writing"; m.progress = 0; m.stage = "EAMS 회의록 규칙으로 초안 쓰는 중"; m.minutes = ""
         changed(c, m)
         MinutesService.start(c, "${m.name} — 회의록 정리 중")
         val dlg = dialogue(m)
@@ -121,17 +140,17 @@ object Processor {
         thread {
             try {
                 var lastSave = 0L
-                val md = Claude(key).minutesStream(minutesSystem(m), minutesUser(m, dlg)) { txt ->
+                val md = Claude(key, "minutes", m.id).minutesStream(minutesSystem(m), minutesUser(m, dlg)) { txt ->
                     m.minutes = txt
                     m.progress = (txt.length * 95 / expected).coerceAtMost(95)
                     val now = System.currentTimeMillis()
                     changed(c, m, save = now - lastSave > 3000).also { if (now - lastSave > 3000) lastSave = now }
                 }
-                m.minutes = md; m.status = "done"; m.progress = 100; m.stage = ""
+                m.minutes = md; m.status = "draft"; m.progress = 100; m.stage = ""
                 changed(c, m)
-                MinutesService.finish(c, "회의록 완성", "${m.name} — 눌러서 확인·공유하세요", m.id, 1)
+                MinutesService.finish(c, "회의록 초안 완성", "${m.name} — 눌러서 확인하고 다듬으세요", m.id, 1)
             } catch (e: Exception) {
-                m.status = "speakers"; m.progress = 0; m.stage = ""
+                m.status = "mapping"; m.progress = 0; m.stage = ""
                 m.note = "회의록 작성 실패: ${e.message?.take(300)}"
                 if (m.minutes.isBlank()) m.minutes = ""
                 changed(c, m)
@@ -144,67 +163,72 @@ object Processor {
     private val hm = SimpleDateFormat("HH:mm", Locale.KOREA)
     private val ymd = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA)
 
-    private fun minutesSystem(m: Meeting): String {
-        val hasSpk = m.utts != null
-        return """
-너는 라이언(유인우, 수행사 KSA의 PM·기획PL)의 회의록 작성 보조다. 회의 비서 앱이 받아 적은 기록으로, 라이언이 EAMS 회의록을 쓰는 방식 그대로 주제별 마크다운 회의록을 쓴다.
-
-원칙:
-- 원문에 충실하게. 기록에 없는 결정·담당자·수치·일정은 만들지 않는다(모르면 '미정'). 추정은 하지 않는다.
-- 시간 순서가 아니라 주제(안건)별로 묶어 정리한다. 같은 주제가 여러 번 나오면 한 질문 아래로 모은다.
+    /** 라이언의 EAMS 회의록 작성 규칙 (2026-12-05 라이언 지정). 채팅 다듬기에서도 같이 쓴다. */
+    val RULES = """
+[머리 부분]
+- 제목: '# EAMS {차수} 회의록 — 핵심 주제' (예: # EAMS 기술협상 6차 회의록 — 정보보호 자산 수집·성능 테스트)
+- 회의일시는 30분 단위로 적는다. 예: 2026-12-02(수) 10:00~11:30
+- 회의장소는 실제 장소. 예: IBK기업은행 IFT 8층(을지로). 모르면 '미기재'.
+- 참석자는 소속별로 묶는다. 'EAMS 현업 : 부서 이름 직급 / 수행사 : 회사 이름 직급(역할)'. 외부 참석자(정보보호그룹, 아이티메시지 등)는 줄을 따로 만든다.
+[본문]
+- 안건마다 회의록ID 'M-EMS-{차수 두 자리}{안건 번호 두 자리}' (예: 6차 1번 안건 → M-EMS-0601)를 앞에 붙인다.
+- 안건 제목은 질문형. 예: 'M-EMS-0601 정보보호 자산은 어떤 방식으로 수집합니까?'
+- 발화자는 [EAMS 현업 : 최영민 차장]처럼 소속·이름·직급. 이름을 모르면 [AS보안팀]처럼 팀 이름만.
+- 누가 한 말인지 확실하지 않으면 추측하지 않고 [화자 확인 필요]로 적는다(라이언에게 물을 것).
+- 질문과 답변은 공손한 완결 문장으로 다듬고, 잡담은 뺀다. 분량은 녹취 전체보다 20~30% 줄인다.
+- 각 안건의 마지막 발언이 결론이다. 결론 문장은 **굵게**.
+- 약어와 코드값은 한국어 뜻을 같이 쓴다. 예: ISMS(정보보호 관리체계)
+- 이 회의에서 'PL'은 현업 PM을 뜻한다. 녹취의 '이해'는 EA(EAMS)를 잘못 받아 적은 것이다.
 - 음성인식 오인식(결제→결재, 이엠에스/EMS→EAMS, 포스트→호스트, 대본→DevOn, 플래타→Fleta, 타듬→TADDM 등)은 문맥으로 바로잡는다.
-- 인사말·여담·잡담은 뺀다.
-- ${if (hasSpk) "화자는 목소리로 나누고 라이언이 확인한 것이다. 이름이 '화자3'처럼 남은 화자는 맥락상 분명할 때만 소속·이름을 붙이고, 아니면 [소속 미상]으로 쓴다." else "기록에는 화자 표시가 없다. 참석자 목록과 발언 내용(질문·답·호칭·역할)으로 화자가 분명할 때만 적고, 애매하면 [소속 미상]으로 쓴다."}
+- 기록에 없는 결정·담당자·수치·일정은 만들지 않는다.
+[첨부 (후속 조치)]
+- '## 첨부 — 현업 후속 조치' 와 '## 첨부 — 수행사 후속 조치' 두 묶음, 번호 목록, 명사형으로 끝낸다.
+- 은행이 할 일은 '필요', 수행사가 할 일은 '예정', 정해진 일은 '확정'으로 끝낸다. 은행에서 받아야 하는 자료는 '수령 필요'.
+- '고객사'라는 말은 쓰지 않는다. 솔루션사가 맡는 일은 끝에 '(솔루션사)'.
+- 결론에 적힌 담당자와 첨부의 담당자가 서로 맞아야 한다.
+""".trimIndent()
 
-형식 (반드시 이 구조):
+    private fun minutesSystem(m: Meeting): String = """
+너는 라이언(유인우, 수행사 KSA의 PM·기획PL)의 회의록 작성 보조다. 화자가 정리된 회의 기록으로 라이언의 규칙 그대로 회의록 초안을 마크다운으로 쓴다.
+주제(안건)별로 묶어 정리하고, 같은 주제가 여러 번 나오면 한 안건 아래로 모은다.
+
+$RULES
+
+[형식]
 ---
 type: 회의록
-project: (프로젝트, 예: EAMS)
+project: EAMS
 date: YYYY-MM-DD
-attendees: [이름, 이름, …]
-source: 회의 비서 앱 실시간 기록(${if (hasSpk) "화자 구분·확인" else "화자 미구분"})
-tags: [프로젝트, 회의록, 핵심 주제어 …]
+round: ${m.round.ifBlank { "(차수)" }}
+attendees: [이름, …]
+source: 회의 비서 앱(${if (m.source == "samsung") "삼성 녹음기 텍스트" else "앱 녹음"}, 화자 확인)
+tags: [EAMS, 회의록, 핵심 주제어 …]
 ---
 
-# YYYY.MM.DD 회의명 — 핵심 주제 한 줄
+# EAMS {차수} 회의록 — 핵심 주제
 
-> **일시** YYYY-MM-DD(요일) 시작~끝
-> **장소** (모르면 미기재)
-> **참석** [수행사 KSA] 이름 직함(역할), … / [현업 소속] 이름 직함, … / [기타 소속] …
-> **안건** ① … ② … ③ …
+> **회의일시** …
+> **회의장소** …
+> **참석자** EAMS 현업 : … / 수행사 : …
+> (외부 참석자 줄)
 
-범례 ■ 수행사(KSA) ■ 현업 ■ 기타
-※ 녹취 STT 오인식은 문맥으로 바로잡아 정리함. 시각은 녹취 기준.
+## M-EMS-0601 질문형 안건 제목?
+- [소속 : 이름 직급] 발언(공손한 완결 문장)
+- **[소속 : 이름 직급] 결론 발언**
 
----
+## 첨부 — 현업 후속 조치
+1. … 필요
 
-# 1부. (큰 주제)   ← 회의가 짧으면 '# 1부' 없이 바로 질문 목록
-
-**1) 물음표로 끝나는 질문형 소제목?**
-- [소속 : 이름 직함] 발언 요지를 원문에 가깝게 개조식으로. 합의·결론은 **굵게**.
-- [소속 : 이름 직함] …
-
-**2) …?**
-…
-
----
-
-# 부록. 확인·후속 요청 사항
-
-**현업(소속) 확인**
-1. …
-
-**수행사(KSA) 후속**
-1. …
+## 첨부 — 수행사 후속 조치
+1. … 예정
 
 - 마크다운 본문만 출력한다. 앞뒤 설명을 붙이지 않는다.
 """.trimIndent()
-    }
 
     private fun minutesUser(m: Meeting, dlg: String): String {
         val agendaState = m.agenda.mapIndexed { i, a -> "${i + 1}. $a${if (i in m.agendaDone) " (완료)" else ""}" }.joinToString("\n")
         val opened = m.refs.filter { it.opened && it.kind == "card" }.joinToString("\n") { "- ${it.title} — ${it.sub}" }.ifEmpty { "(없음)" }
-        return "회의 이름: ${m.name}\n일시: ${dayKo.format(Date(m.start))} ${hm.format(Date(m.start))}~${hm.format(Date(m.end))}\n" +
+        return "회의 이름: ${m.name}\n차수: ${m.round.ifBlank { "(미입력 — 회의록ID는 M-EMS-00NN)" }}\n일시: ${dayKo.format(Date(m.start))} ${hm.format(Date(m.start))}~${hm.format(Date(m.end))}\n" +
             "장소: ${m.place.ifBlank { "(미기재)" }}\n회의 범위: ${m.scope.ifEmpty { "전체" }}\n참석자:\n${m.participants.ifBlank { "(미입력)" }}\n\n" +
             "안건:\n${agendaState.ifEmpty { "(없음)" }}\n\n회의 중 열어 본 자료:\n$opened\n\n실시간 기록${if (m.utts != null) "(화자 구분)" else ""}:\n$dlg"
     }

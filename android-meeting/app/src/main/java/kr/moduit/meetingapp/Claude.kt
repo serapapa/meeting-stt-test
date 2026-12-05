@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** Claude API 호출 (회의 중 카드 갱신: Haiku 5.5 / 회의록: Sonnet 5.5). */
-class Claude(private val key: String) {
+class Claude(private val key: String, private val tag: String = "etc", private val meetingId: Long = 0) {
 
     var lastUsage: String = ""; private set
 
@@ -30,6 +30,7 @@ class Claude(private val key: String) {
         val j = JSONObject(s)
         j.optJSONObject("usage")?.let { u ->
             lastUsage = "입력 ${u.optInt("input_tokens")} · 캐시읽기 ${u.optInt("cache_read_input_tokens")} · 캐시쓰기 ${u.optInt("cache_creation_input_tokens")} · 출력 ${u.optInt("output_tokens")}"
+            Usage.add(j.optString("model", body.optString("model")), tag, meetingId, u.optInt("input_tokens"), u.optInt("cache_read_input_tokens"), u.optInt("cache_creation_input_tokens"), u.optInt("output_tokens"))
         }
         return j
     }
@@ -149,6 +150,63 @@ class Claude(private val key: String) {
         return JSONObject()
     }
 
+    private val mapTool = JSONObject("""
+    {"name":"map_speakers","description":"화자 번호(S1, S2 …)마다 누구인지 추천하고, 확실하지 않은 것은 라이언에게 물을 질문으로 만든다.",
+     "input_schema":{"type":"object","properties":{
+       "mapping":{"type":"array","items":{"type":"object","properties":{
+          "id":{"type":"integer","description":"화자 번호 (S3 이면 3)"},
+          "who":{"type":"string","description":"'소속 : 이름 직급' 형식(예: 'EAMS 현업 : 최영민 차장', '수행사 : 유인우 부장'). 이름을 모르면 팀 이름만(예: 'AS보안팀'). 모르면 빈 문자열"},
+          "why":{"type":"string","description":"근거 한 줄(이번 발언 내용·호칭·이전 회의록의 역할)"},
+          "conf":{"type":"string","enum":["확실","높음","확인 필요"]}},
+          "required":["id","who","why","conf"]}},
+       "questions":{"type":"array","items":{"type":"object","properties":{
+          "i":{"type":"integer","description":"문제의 발언 번호"},
+          "spk":{"type":"integer","description":"화자 전체에 대한 질문이면 그 화자 번호, 발언 하나에 대한 질문이면 0"},
+          "ask":{"type":"string","description":"라이언에게 물을 질문(발언 시각·내용을 짧게 인용)"},
+          "options":{"type":"array","items":{"type":"string"},"description":"고를 답 2~4개 — 'S3' 처럼 화자 번호 또는 '소속 : 이름 직급'"}},
+          "required":["i","spk","ask","options"]}}},
+      "required":["mapping","questions"]}}
+    """.trimIndent())
+
+    fun mapSpeakers(system: String, user: String): JSONObject {
+        val body = JSONObject().put("model", "claude-sonnet-5-5").put("max_tokens", 4000).put("system", system)
+            .put("tools", JSONArray().put(mapTool)).put("tool_choice", JSONObject().put("type", "tool").put("name", "map_speakers"))
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", user)))
+        val r = try { post(body, 180000) } catch (e: IOException) {
+            body.put("model", "claude-haiku-5-5"); post(body, 180000)          // 거절되면 보조 모델로 한 번 더
+        }
+        val content = r.getJSONArray("content")
+        for (i in 0 until content.length()) { val b = content.getJSONObject(i); if (b.optString("type") == "tool_use") return b.getJSONObject("input") }
+        return JSONObject()
+    }
+
+    private val replyTool = JSONObject("""
+    {"name":"reply","description":"라이언에게 답하고, 고칠 것이 있으면 제안한다(라이언이 [적용]을 눌러야 반영됨).",
+     "input_schema":{"type":"object","properties":{
+       "message":{"type":"string","description":"라이언에게 할 말. 짧게, 존댓말."},
+       "edits":{"type":"array","items":{"type":"object","properties":{
+          "find":{"type":"string","description":"회의록에서 그대로 찾을 글(정확히 한 군데만 맞도록 충분히 길게)"},
+          "replace":{"type":"string","description":"바꿀 글"}},"required":["find","replace"]},
+          "description":"회의록 수정 제안. 라이언이 질문만 했으면 빈 목록."},
+       "speakers":{"type":"array","items":{"type":"object","properties":{
+          "i":{"type":"integer","description":"발언 번호"},"id":{"type":"integer","description":"맞는 화자 번호(S3 이면 3)"}},"required":["i","id"]},
+          "description":"발언별 화자 수정 제안"}},
+      "required":["message"]}}
+    """.trimIndent())
+
+    /** 다듬기 채팅: history = [(role, text)] */
+    fun reply(system: String, history: List<Pair<String, String>>): JSONObject {
+        val msgs = JSONArray()
+        history.forEach { (r, t) -> msgs.put(JSONObject().put("role", r).put("content", t)) }
+        val body = JSONObject().put("model", "claude-sonnet-5-5").put("max_tokens", 4000).put("system", cachedSystem(system))
+            .put("tools", JSONArray().put(replyTool)).put("tool_choice", JSONObject().put("type", "tool").put("name", "reply"))
+            .put("messages", msgs)
+        val r = try { post(body, 120000) } catch (e: IOException) { body.put("model", "claude-haiku-5-5"); post(body, 120000) }
+        val content = r.getJSONArray("content")
+        for (i in 0 until content.length()) { val b = content.getJSONObject(i); if (b.optString("type") == "tool_use") return b.getJSONObject("input") }
+        return JSONObject().put("message", "답을 받지 못했어요")
+    }
+
     /** 회의 정보 채우기 (캘린더 메모 풀기 / 신규 회의 대화에서 추정). Haiku 사용. */
     fun fillMeeting(system: String, user: String): JSONObject {
         val body = JSONObject()
@@ -187,17 +245,22 @@ class Claude(private val key: String) {
             throw IOException("Claude 응답 ${c.responseCode}: ${msg ?: s.take(300)}")
         }
         val sb = StringBuilder()
+        var uIn = 0; var uCr = 0; var uCw = 0; var uOut = 0
         c.inputStream.bufferedReader(Charsets.UTF_8).useLines { seq ->
             for (line in seq) {
                 if (!line.startsWith("data:")) continue
                 val j = try { JSONObject(line.substring(5).trim()) } catch (_: Exception) { continue }
                 when (j.optString("type")) {
+                    "message_start" -> j.optJSONObject("message")?.optJSONObject("usage")?.let { u ->
+                        uIn = u.optInt("input_tokens"); uCr = u.optInt("cache_read_input_tokens"); uCw = u.optInt("cache_creation_input_tokens"); uOut = u.optInt("output_tokens") }
+                    "message_delta" -> j.optJSONObject("usage")?.let { u -> uOut = u.optInt("output_tokens", uOut) }
                     "content_block_delta" -> j.optJSONObject("delta")?.takeIf { it.optString("type") == "text_delta" }?.let {
                         sb.append(it.optString("text")); onText(sb.toString()) }
                     "error" -> throw IOException("Claude 오류: ${j.optJSONObject("error")?.optString("message")}")
                 }
             }
         }
+        Usage.add("claude-sonnet-5-5", tag, meetingId, uIn, uCr, uCw, uOut)
         return sb.toString().trim()
     }
 

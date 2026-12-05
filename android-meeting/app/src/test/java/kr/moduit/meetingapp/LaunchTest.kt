@@ -48,7 +48,7 @@ class LaunchTest {
         Thread.sleep(300); ShadowLooper.idleMainLooper()
         // 화자 구분·회의록이 있는 회의를 만들어 세 탭 모두 띄워 보기
         val m = Meeting(1_700_000_000_000L).apply {
-            name = "EAMS 시험"; participants = "최영민 과장\n김근수 과장"; status = "done"; minutes = "# 2026.12.05 시험 — 회의록\n**1) 무엇을 정했나?**"
+            name = "EAMS 시험"; participants = "최영민 과장\n김근수 과장"; status = "draft"; round = "기술협상 6차"; minutes = "# 2026.12.05 시험 — 회의록\n**1) 무엇을 정했나?**"
             this.lines.add(MainActivity.Line(1000, "안녕하세요 시작하죠", false, longArrayOf(500, 800)))
             utts = arrayListOf(Speakers.Utt(500, 0, "안녕하세요 시작하죠"), Speakers.Utt(3000, 1, "네 좋습니다"))
             names[0] = "유인우 부장"
@@ -56,6 +56,23 @@ class LaunchTest {
         }
         MeetingStore.save(a, m)
         for (tab in 0..2) call(a, "showHome", m.id, tab)
+        // 화자 매핑 확인 + 질문 + 채팅 펼침
+        m.status = "mapping"
+        m.mapping.add(Meeting.SpkMap(0, "수행사 : 유인우 부장", "회의 진행", "확실"))
+        m.mapping.add(Meeting.SpkMap(1, "", "참석자 목록에 없는 목소리", "확인 필요"))
+        m.questions.add(Meeting.Question(-2, "화자 2는 누구인가요?", listOf("AS보안팀", "S1")))
+        m.questions.add(Meeting.Question(1, "이 발언은 누구인가요?", listOf("김근수 과장")))
+        m.chat.add(Meeting.Chat("user", "2번 결론 미정으로")); m.chat.add(Meeting.Chat("assistant", "바꿀게요", listOf("무엇을" to "미정"), listOf(1 to 1), "pending"))
+        MeetingStore.save(a, m)
+        MainActivity::class.java.getDeclaredField("chatOpen").apply { isAccessible = true }.setBoolean(a, true)
+        call(a, "showHome", m.id, 0); call(a, "showHome", m.id, 1)
+        call(a, "answer", m, m.questions[0], "AS보안팀"); call(a, "answer", m, m.questions[1], "김근수 과장")
+        call(a, "applyChat", m, m.chat[1])
+        m.status = "draft"; MeetingStore.save(a, m)
+        call(a, "showHome", m.id, 1)
+        call(a, "makeWord", m)
+        // 삼성 녹음기 가져오기 화면
+        call(a, "showImport", "기술협상 6차\n화자 1 00:12\n시작하겠습니다\n화자 2 00:40\n네 좋습니다")
         m.status = "converting"; MeetingStore.save(a, m)
         call(a, "showHome", m.id, 0)
         m.status = "writing"; MeetingStore.save(a, m)
