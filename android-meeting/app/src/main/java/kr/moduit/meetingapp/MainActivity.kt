@@ -130,19 +130,53 @@ class MainActivity : Activity() {
     /** 푸시를 누르면 그 회의의 해당 탭으로 (회의 중이면 방해하지 않음). */
     private fun openFromIntent(i: Intent?) {
         if (i == null || inMeeting) return
-        if (i.action == Intent.ACTION_SEND) {
-            // 삼성 녹음기 등에서 공유받은 화자별 텍스트 (글 또는 .txt 파일)
+        if (i.action == Intent.ACTION_SEND || i.action == Intent.ACTION_SEND_MULTIPLE) {
+            // 삼성 녹음기 등에서 공유받은 화자별 텍스트 — 글, .txt, .docx 모두 받는다
             var text = i.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-            if (text.isBlank()) {
-                @Suppress("DEPRECATION") val uri = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-                if (uri != null) text = try { contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty() } catch (_: Exception) { "" }
+            val uris = ArrayList<Uri>()
+            @Suppress("DEPRECATION") (i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { uris.add(it) }
+            @Suppress("DEPRECATION") i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+            var audioOnly = false
+            if (Import.parse(text) == null) for (u in uris) {
+                val type = contentResolver.getType(u).orEmpty(); val name = u.lastPathSegment.orEmpty().lowercase()
+                val t = try { readShared(u, type, name) } catch (_: Exception) { null }
+                if (t == null && type.startsWith("audio")) audioOnly = true
+                if (t != null && Import.parse(t) != null) { text = t; break }
+                if (t != null && text.isBlank()) text = t
             }
-            i.action = Intent.ACTION_MAIN; i.removeExtra(Intent.EXTRA_TEXT)
-            if (text.isNotBlank()) showImport(text) else toast("받은 글이 비어 있어요")
+            i.action = Intent.ACTION_MAIN; i.removeExtra(Intent.EXTRA_TEXT); i.removeExtra(Intent.EXTRA_STREAM)
+            when {
+                text.isNotBlank() -> showImport(text)
+                audioOnly -> toast("녹음 파일만 왔어요. 삼성 녹음기의 '텍스트 변환' 화면에서 공유 → 텍스트(또는 문서)로 보내 주세요")
+                else -> toast("받은 내용에서 글을 찾지 못했어요")
+            }
             return
         }
         val id = i.getLongExtra("meetingId", 0L)
         if (id > 0) { i.removeExtra("meetingId"); showHome(id, i.getIntExtra("tab", 0)) }
+    }
+
+    /** 공유받은 파일에서 글 꺼내기: .txt 는 그대로, .docx 는 문단별로. 그 밖(소리 등)은 null. */
+    private fun readShared(u: Uri, type: String, name: String): String? {
+        val bytes = contentResolver.openInputStream(u)?.use { it.readBytes() } ?: return null
+        val isZip = bytes.size > 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
+        if (isZip || type.contains("wordprocessingml") || name.endsWith(".docx")) {
+            java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
+                var e = z.nextEntry
+                while (e != null) {
+                    if (e.name == "word/document.xml") {
+                        val xml = z.readBytes().toString(Charsets.UTF_8)
+                        return xml.replace(Regex("</w:p>"), "\n").replace(Regex("<w:tab/>"), " ").replace(Regex("<w:br/>"), "\n")
+                            .replace(Regex("<[^>]+>"), "").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").replace("&quot;", "\"")
+                    }
+                    e = z.nextEntry
+                }
+            }
+            return null
+        }
+        if (type.startsWith("audio") || type.startsWith("video") || type.startsWith("image")) return null
+        val t = bytes.toString(Charsets.UTF_8)
+        return if (t.count { it == '\uFFFD' } > t.length / 20) String(bytes, charset("MS949")) else t   // 옛 한글 인코딩도
     }
 
     /** 같은 프로젝트 최근 회의록 3건 (볼트 색인의 '회의록' 폴더) — 화자 매핑 근거. */

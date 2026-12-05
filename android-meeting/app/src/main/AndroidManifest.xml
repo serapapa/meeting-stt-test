@@ -33,8 +33,11 @@
             <!-- 삼성 녹음기 등에서 [공유 → 회의 비서] 로 텍스트 받기 -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="application/*" />
+                <data android:mimeType="audio/*" />
             </intent-filter>
         </activity>
         <provider
