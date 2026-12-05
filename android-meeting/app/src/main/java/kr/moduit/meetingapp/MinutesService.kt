@@ -36,10 +36,12 @@ class MinutesService : Service() {
             nm.createNotificationChannel(NotificationChannel(CH_DONE, "회의록 완성 알림", NotificationManager.IMPORTANCE_HIGH))
         }
 
-        private fun build(ctx: Context, title: String, text: String, ongoing: Boolean): Notification {
+        private fun build(ctx: Context, title: String, text: String, ongoing: Boolean, meetingId: Long = 0, tab: Int = 0): Notification {
             channels(ctx)
-            val open = PendingIntent.getActivity(ctx, 0,
-                Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+            // 누르면 앱 처음 화면이 아니라 그 회의의 해당 탭으로 연다
+            val open = PendingIntent.getActivity(ctx, (meetingId % 100000).toInt() * 10 + tab,
+                Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    .putExtra("meetingId", meetingId).putExtra("tab", tab),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             return Notification.Builder(ctx, if (ongoing) CH_WORK else CH_DONE)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
@@ -53,9 +55,9 @@ class MinutesService : Service() {
         }
 
         /** 작업 끝: 진행 알림을 내리고 완성 푸시를 띄운다. */
-        fun finish(ctx: Context, title: String, text: String) {
+        fun finish(ctx: Context, title: String, text: String, meetingId: Long = 0, tab: Int = 0) {
             try { ctx.stopService(Intent(ctx, MinutesService::class.java)) } catch (_: Exception) {}
-            try { ctx.getSystemService(NotificationManager::class.java).notify(DONE_ID, build(ctx, title, text, false)) } catch (_: Exception) {}
+            try { ctx.getSystemService(NotificationManager::class.java).notify((meetingId % 100000).toInt() + DONE_ID, build(ctx, title, text, false, meetingId, tab)) } catch (_: Exception) {}
         }
     }
 }

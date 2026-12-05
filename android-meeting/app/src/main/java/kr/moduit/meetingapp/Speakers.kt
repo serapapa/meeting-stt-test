@@ -25,7 +25,7 @@ object Speakers {
     private const val CHUNK_SEC = 20 * 60
     private const val OVERLAP_SEC = 2 * 60
 
-    fun diarize(ctx: Context, pcm: File, progress: (String) -> Unit): List<Seg> {
+    fun diarize(ctx: Context, pcm: File, progress: (Int) -> Unit): List<Seg> {
         val totalSamples = (pcm.length() / 2).toInt()
         if (totalSamples < RATE * 5) return emptyList()
         val cfg = OfflineSpeakerDiarizationConfig(
@@ -51,7 +51,7 @@ object Speakers {
                     val sb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                     val f = FloatArray(len) { sb.get(it) / 32768f }
                     val segs = sd.processWithCallback(f, { done, total, _ ->
-                        progress("목소리로 화자 나누는 중 ${ci + 1}/${starts.size} · ${done * 100 / maxOf(total, 1)}%"); 0
+                        progress(((ci + done.toFloat() / maxOf(total, 1)) * 100 / starts.size).toInt()); 0
                     }).map { Seg((st / 16L) + (it.start * 1000).toLong(), (st / 16L) + (it.end * 1000).toLong(), it.speaker) }
                     // 앞 조각과 겹친 구간에서 시간이 가장 많이 겹치는 전역 화자에 잇는다
                     val ovStart = st / 16L; val ovEnd = ovStart + OVERLAP_SEC * 1000L

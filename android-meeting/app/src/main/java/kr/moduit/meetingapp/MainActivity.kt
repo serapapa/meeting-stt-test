@@ -95,9 +95,22 @@ class MainActivity : Activity() {
         val need = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CALENDAR, Manifest.permission.POST_NOTIFICATIONS)
             .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 2)
-        showHome()
-        if (indexFile.exists()) loadIndex { if (screen == "home") showHome() }
+        // 회의 후 처리 진행 → 열려 있는 화면에 반영
+        Processor.listener = { id, big ->
+            if (screen == "home") {
+                if (big) showHome(currentId, if (currentId == id && MeetingStore.get(this, id)?.status == "done") 1 else detailTab)
+                else if (currentId == id) MeetingStore.get(this, id)?.let { updateProgress(it) }
+            }
+        }
+        showHome(null, 0)
+        if (indexFile.exists()) loadIndex { if (screen == "home") indexStatus?.text = indexLabel() }
         autoIndex()
+        // 오늘 일정 미리 읽기 (목록 위 '오늘 일정' 줄)
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) thread {
+            val ev = try { CalendarRepo.day(this, 0) } catch (_: Exception) { null }
+            ui.post { todayEvents = ev; if (screen == "home" && currentId != null) showHome(currentId, detailTab) }
+        }
+        openFromIntent(intent)
         if (crashFile.exists()) {
             val txt = crashFile.readText(); crashFile.delete()
             android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("지난번에 앱이 멈췄어요")
@@ -108,9 +121,19 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent); setIntent(intent); openFromIntent(intent)
+    }
+
+    /** 푸시를 누르면 그 회의의 해당 탭으로 (회의 중이면 방해하지 않음). */
+    private fun openFromIntent(i: Intent?) {
+        val id = i?.getLongExtra("meetingId", 0L) ?: 0L
+        if (id > 0 && !inMeeting) showHome(id, i!!.getIntExtra("tab", 0))
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (screen == "home") showHome()
+        if (screen == "home") showHome(currentId, detailTab)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -122,7 +145,7 @@ class MainActivity : Activity() {
             applyBars()
             if (inMeeting) { buildMeetingViews(); layoutMeeting(); renderAll(); return }
         }
-        if (inMeeting) layoutMeeting() else if (screen == "home") showHome() else if (screen == "settings") showSettings()
+        if (inMeeting) layoutMeeting() else if (screen == "home") showHome(currentId, detailTab) else if (screen == "settings") showSettings()
     }
 
     private fun applyBars() {
@@ -232,46 +255,400 @@ class MainActivity : Activity() {
 
     private var screen = "home"
 
-    private fun showHome() {
+    // ---------- 1. 홈: 왼쪽 회의 목록 + 오른쪽 (새 회의 캘린더 / 회의 상세) ----------
+    private var currentId: Long? = null      // 오른쪽에 열린 회의
+    private var detailTab = 0                // 0 대화, 1 회의록, 2 추천 자료
+    private var todayEvents: List<CalendarRepo.Event>? = null
+
+    private fun wide() = resources.configuration.screenWidthDp >= 480
+
+    /** 넓으면 [목록 | 오른쪽], 좁으면(커버) 오른쪽이 있을 때 오른쪽만. */
+    private fun split(right: View?): View {
+        val listView = listPane()
+        if (!wide()) {
+            val root = vbox(12).apply { setBackgroundColor(C.BG) }
+            if (right == null) root.addView(listView, lp(MATCH, 0, 1f))
+            else {
+                root.addView(tv("‹ 회의 목록", 14f, C.ACCTX, true).apply { setPadding(dp(4), 0, 0, dp(8)); setOnClickListener { currentId = null; showList() } })
+                right.background = box(C.PANEL, 16, 1); right.setPadding(dp(14), dp(12), dp(14), dp(12))
+                root.addView(right, lp(MATCH, 0, 1f))
+            }
+            return root
+        }
+        val root = hbox().apply { gravity = Gravity.TOP; setPadding(dp(12), dp(12), dp(12), dp(12)); setBackgroundColor(C.BG) }
+        root.addView(listView, lp(0, MATCH, 1f).apply { rightMargin = dp(12) })
+        val r = right ?: tv("", 14f)
+        r.background = box(C.PANEL, 16, 1); r.setPadding(dp(16), dp(14), dp(16), dp(14))
+        root.addView(r, lp(0, MATCH, 2f))
+        return root
+    }
+
+    private fun showList() { screen = "home"; setContentView(split(null)) }
+
+    /** id 가 있으면 그 회의 상세(탭), 없으면 새 회의(캘린더). */
+    private fun showHome(id: Long? = currentId, tab: Int = detailTab) {
         screen = "home"; inMeeting = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val day = Date(System.currentTimeMillis() + dayOffset * 86400000L)
+        currentId = id; detailTab = tab
+        val m = id?.let { MeetingStore.get(this, it) }
+        if (m == null) { currentId = null; if (wide()) setContentView(split(calendarPane())) else showList(); return }
+        renderedStatus = m.status
+        setContentView(split(detailPane(m)))
+    }
 
-        val left = vbox(0)
-        left.addView(tv("회의 비서", 22f, C.TEXT, true))
-        left.addView(tv(dayFmt.format(day), 15f, C.SUB).apply { setPadding(0, dp(4), 0, dp(12)) })
-        left.addView(tabs(listOf("오늘", "내일"), dayOffset) { dayOffset = it; showHome() }, lp(WRAP, WRAP))
-        left.addView(btn("＋ 신규 회의 — 바로 시작", primary = true) { startNewMeeting() }, lp(MATCH, dp(56)).apply { topMargin = dp(16) })
-        left.addView(tv("신규 회의는 이름·안건 없이 시작하고, 끝날 때 입력해요.", 13f, C.DIM).apply { setPadding(0, dp(6), 0, 0) })
-        left.addView(View(this), lp(MATCH, 0, 1f))
-        indexStatus = tv(indexLabel(), 13f, C.TEXT)
-        left.addView(kv("색인", indexStatus!!).apply { (getChildAt(0).layoutParams as LinearLayout.LayoutParams).width = dp(44) }, lp(MATCH, WRAP).apply { topMargin = dp(12) })
-        left.addView(btn("설정") { showSettings() }, lp(MATCH, dp(48)).apply { topMargin = dp(8) })
+    private fun showCalendar() { currentId = null; screen = "home"; setContentView(split(calendarPane())) }
 
-        val right = vbox()
-        val head = tv("", 15f, C.TEXT, true)
-        right.addView(head)
+    private fun statusChip(m: Meeting): TextView = when (m.status) {
+        "converting" -> chip("텍스트 전환 중 ${m.progress}%", "acc")
+        "writing" -> chip("회의록 정리 중 ${m.progress}%", "acc")
+        "done" -> chip("회의록 완성", "ok")
+        "speakers" -> if (m.utts != null && m.utts!!.any { m.names[it.spk].isNullOrBlank() }) chip("화자 확인 필요", "warn") else chip("회의록 작성 전", "warn")
+        else -> chip("받아 적기 끝")
+    }
+
+    private fun listPane(): View {
+        val p = Panel(this, "회의 목록")
+        val all = MeetingStore.all(this)
+        p.right.addView(chip("${all.size}"))
+        p.right.addView(tv("  ⚙", 18f, C.SUB).apply { setOnClickListener { showSettings() } })
+        val h = p.content
+        // 오늘 일정 줄: 지금 이후 첫 일정 → 누르면 회의 준비
+        val next = todayEvents?.firstOrNull { !it.allDay && it.end > System.currentTimeMillis() }
+        if (next != null) {
+            val row = hbox().apply { background = box(C.ACCENT_BG, 10); setPadding(dp(12), dp(8), dp(10), dp(8)) }
+            row.addView(tv("오늘 일정", 12f, C.ACCTX, true), lp(WRAP, WRAP).apply { rightMargin = dp(8) })
+            row.addView(tv("${hm.format(Date(next.begin))} ${next.title}", 13f, C.TEXT).apply { maxLines = 1 }, lp(0, WRAP, 1f))
+            row.addView(chip("시작 ›", "acc"))
+            row.setOnClickListener { showSetup(next) }
+            h.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+        }
+        if (all.isEmpty()) h.addView(tv("아직 회의가 없어요. 아래 [● 새 회의]로 시작하세요.", 13f, C.DIM))
+        all.forEach { m ->
+            val on = m.id == currentId
+            val row = vbox().apply { background = rowBg(on); setPadding(dp(12), dp(10), dp(12), dp(10)) }
+            val top = hbox()
+            top.addView(tv(MeetingStore.dateLabel(m.start), 12f, C.SUB), lp(0, WRAP, 1f))
+            top.addView(tv("${m.durationMin()}분", 12f, C.SUB))
+            row.addView(top)
+            row.addView(tv(m.name, 15f, C.TEXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(0, dp(3), 0, dp(5)) })
+            val chips = hbox()
+            chips.addView(statusChip(m))
+            if (m.scope.isNotEmpty()) chips.addView(chip("📁 " + m.scope.substringAfterLast('/')), lp(WRAP, WRAP).apply { leftMargin = dp(6) })
+            row.addView(chips)
+            row.setOnClickListener { showHome(m.id, if (m.status == "done" || m.status == "writing") 1 else 0) }
+            row.setOnLongClickListener {
+                android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("이 회의를 목록에서 지울까요?")
+                    .setMessage("${m.name}\n폰 안의 기록만 지워요. 볼트에 저장한 파일은 그대로예요. 지우면 되돌릴 수 없어요.")
+                    .setNegativeButton("취소", null)
+                    .setPositiveButton("지우기") { _, _ -> MeetingStore.delete(this, m.id); if (currentId == m.id) currentId = null; showHome(currentId, detailTab) }.show()
+                true
+            }
+            h.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
+        }
+        val wrap = vbox()
+        wrap.addView(p.root, lp(MATCH, 0, 1f))
+        wrap.addView(btn("● 새 회의", primary = true) { showCalendar() }, lp(MATCH, dp(52)).apply { topMargin = dp(10) })
+        indexStatus = tv(indexLabel(), 11f, C.DIM).apply { setPadding(dp(6), dp(6), 0, 0); maxLines = 1 }
+        wrap.addView(indexStatus)
+        return wrap
+    }
+
+    // ---------- 회의 상세: 대화 · 회의록 · 추천 자료 ----------
+    private var renderedStatus = ""
+    private var progBar: ProgressBar? = null
+    private var progPct: TextView? = null
+    private var progStage: TextView? = null
+    private var preview: TextView? = null
+    private var previewScroll: ScrollView? = null
+    private val SPK_COLORS = listOf("#4C8DFF", "#2FBF71", "#E8A317", "#A970F0", "#E8618C", "#26A6A6").map { android.graphics.Color.parseColor(it) }
+    private fun spkColor(i: Int) = SPK_COLORS[((i % SPK_COLORS.size) + SPK_COLORS.size) % SPK_COLORS.size]
+
+    private fun detailPane(m: Meeting): View {
+        // 앱이 꺼져 전환이 중단된 회의는 받아 적은 그대로 이어 가게 한다
+        if ((m.status == "converting" || m.status == "writing") && !Processor.isRunning(m.id)) {
+            m.note = if (m.status == "converting") "화자 전환이 중단됐어요 — 받아 적은 그대로 회의록을 만들 수 있어요" else "회의록 정리가 중단됐어요 — 다시 눌러 주세요"
+            m.status = "speakers"; MeetingStore.save(this, m)
+        }
+        progBar = null; progPct = null; progStage = null; preview = null
+        val pane = vbox()
+        val h1 = hbox()
+        h1.addView(tv(m.name, 17f, C.TEXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, lp(0, WRAP, 1f))
+        h1.addView(statusChip(m))
+        pane.addView(h1)
+        val h2 = hbox()
+        h2.addView(tabs(listOf("대화", "회의록", "추천 자료 ${m.refs.size}"), detailTab) { detailTab = it; showHome(m.id, it) })
+        h2.addView(View(this), lp(0, 1, 1f))
+        if (wide()) h2.addView(tv("${MeetingStore.dateLabel(m.start)} · ${m.durationMin()}분" + (if (m.scope.isNotEmpty()) " · 📁 ${m.scope.substringAfterLast('/')}" else ""), 12f, C.SUB))
+        pane.addView(h2, lp(MATCH, WRAP).apply { topMargin = dp(10) })
+        pane.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(steps(m)) }, lp(MATCH, WRAP).apply { topMargin = dp(10) })
+        if (m.note.isNotEmpty()) pane.addView(tv(m.note, 12f, C.WARN).apply { setPadding(dp(2), dp(6), 0, 0) })
+        val body = vbox()
+        pane.addView(body, lp(MATCH, 0, 1f).apply { topMargin = dp(10) })
+        when (detailTab) { 0 -> talkTab(m, body); 1 -> minutesTab(m, body); else -> refsTab(m, body) }
+        return pane
+    }
+
+    private fun steps(m: Meeting): View {
+        val cur = when (m.status) { "recorded", "converting" -> 1; "speakers" -> 2; "writing" -> 3; "done" -> 4; else -> 1 }
+        val row = hbox()
+        listOf("받아 적기", "화자별 텍스트 전환", "화자 확인", "회의록 정리").forEachIndexed { i, n ->
+            val done = i < cur; val on = i == cur
+            val r = hbox().apply { background = rowBg(on); setPadding(dp(8), dp(5), dp(12), dp(5)) }
+            r.addView(num(if (done) "✓" else "${i + 1}", done || on))
+            r.addView(tv(n, 13f, if (done || on) C.TEXT else C.DIM, on))
+            row.addView(r, lp(WRAP, WRAP).apply { rightMargin = dp(6) })
+        }
+        return row
+    }
+
+    private fun progressBlock(holder: LinearLayout, title: String, m: Meeting, sub: String) {
+        val head = hbox()
+        head.addView(tv(title, 15f, C.TEXT, true), lp(0, WRAP, 1f))
+        progPct = tv("${m.progress}%", 15f, C.ACCTX, true); head.addView(progPct)
+        holder.addView(head)
+        progBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; progress = m.progress
+            progressTintList = android.content.res.ColorStateList.valueOf(C.ACCENT)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(C.SUNK)
+        }
+        holder.addView(progBar, lp(MATCH, dp(12)).apply { topMargin = dp(8) })
+        progStage = tv("${m.stage} — $sub", 12f, C.SUB).apply { setPadding(0, dp(6), 0, 0) }
+        holder.addView(progStage)
+    }
+
+    private fun updateProgress(m: Meeting) {
+        progBar?.progress = m.progress; progPct?.text = "${m.progress}%"
+        preview?.let { p -> p.text = m.minutes; previewScroll?.post { previewScroll?.fullScroll(View.FOCUS_DOWN) } }
+    }
+
+    // ----- 대화 탭: 화자별 텍스트 -----
+    private fun talkTab(m: Meeting, body: LinearLayout) {
+        if (m.status == "converting") {
+            progressBlock(body, "화자별 텍스트 전환", m, "다른 앱을 써도 되고, 끝나면 푸시로 알려 드려요")
+            body.addView(kv("지금 할 수 있는 것", tv("• [원문 공유] 화자 없이 받아 적은 그대로 바로 공유\n• 전환이 끝나면 화자별 대화가 여기에 나와요", 14f)), lp(MATCH, WRAP).apply { topMargin = dp(14) })
+            body.addView(View(this), lp(MATCH, 0, 1f))
+            val row = hbox()
+            row.addView(btn("원문 공유") { share(Processor.transcriptText(m), "${m.name} 실시간 기록") })
+            row.addView(View(this), lp(0, 1, 1f))
+            row.addView(btn("회의록 작성 (전환 후)") {}.apply { isEnabled = false; alpha = 0.5f })
+            body.addView(row)
+            return
+        }
+        val u = m.utts
+        if (u != null) {
+            val ids = u.map { it.spk }.distinct().sorted()
+            val chips = hbox()
+            chips.addView(tv("화자", 12f, C.SUB), lp(WRAP, WRAP).apply { rightMargin = dp(6) })
+            ids.forEach { id ->
+                val named = !m.names[id].isNullOrBlank()
+                chips.addView(chip("${id + 1}  ${m.label(id)}" + if (named) "" else " — 눌러서 지정", if (named) "" else "warn").apply {
+                    if (named) setTextColor(spkColor(id))
+                    setOnClickListener { speakerSheet(m, id) }
+                }, lp(WRAP, WRAP).apply { rightMargin = dp(6) })
+            }
+            body.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
+        }
         val list = vbox()
-        right.addView(ScrollView(this).apply { addView(list) }, lp(MATCH, 0, 1f).apply { topMargin = dp(8) })
+        body.addView(ScrollView(this).apply { addView(list) }, lp(MATCH, 0, 1f).apply { topMargin = dp(10) })
+        if (u != null) u.forEachIndexed { i, x ->
+            val row = hbox().apply { gravity = Gravity.TOP; setPadding(0, dp(6), 0, dp(6)) }
+            row.addView(tv("${x.spk + 1}", 13f, spkColor(x.spk), true).apply {
+                gravity = Gravity.CENTER
+                background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(C.alpha(spkColor(x.spk), 0x40)) }
+            }, lp(dp(30), dp(30)).apply { rightMargin = dp(10) })
+            val col = vbox()
+            val nm = hbox()
+            nm.addView(tv(m.label(x.spk) + " ▾", 13f, spkColor(x.spk), true).apply { setOnClickListener { speakerSheet(m, x.spk) } })
+            nm.addView(tv("  " + msLabel(x.ms), 12f, C.DIM))
+            col.addView(nm)
+            col.addView(tv(x.text, 14f, C.TEXT))
+            row.addView(col, lp(0, WRAP, 1f))
+            row.setOnLongClickListener { reassign(m, i); true }
+            list.addView(row)
+        } else m.lines.forEach { l ->
+            list.addView(tv("[${msLabel(l.ms)}] ${l.text}", 14f, C.TEXT).apply { setPadding(0, dp(4), 0, dp(4)) })
+        }
+        if (u != null) body.addView(tv("화자 이름을 누르면 그 화자 문장 전체에, 문장을 길게 누르면 그 문장만 바꿔요", 11f, C.DIM).apply { setPadding(0, dp(6), 0, 0) })
+        val row = hbox().apply { setPadding(0, dp(8), 0, 0) }
+        row.addView(btn("원문 공유") { share(Processor.transcriptText(m), "${m.name} 실시간 기록") })
+        row.addView(View(this), lp(0, 1, 1f))
+        val writing = m.status == "writing"
+        row.addView(btn(if (writing) "회의록 정리 중…" else "회의록 작성", primary = true) { startWrite(m) }.apply { isEnabled = !writing && m.lines.isNotEmpty() })
+        body.addView(row)
+    }
 
+    private fun startWrite(m: Meeting) {
+        fun go() { Processor.write(this, m); detailTab = 1; showHome(m.id, 1) }
+        if (m.minutes.isNotBlank()) android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("회의록을 다시 쓸까요?")
+            .setMessage("지금 회의록(직접 고친 내용 포함)은 새로 쓴 회의록으로 바뀌어요.")
+            .setNegativeButton("취소", null).setPositiveButton("다시 쓰기") { _, _ -> go() }.show()
+        else go()
+    }
+
+    /** 참석자 후보(준비 때 입력한 참석자 + 이미 붙인 이름). */
+    private fun candidates(m: Meeting): List<String> =
+        (m.participants.split(Regex("[\n,，]")).map { it.trim() } + m.names.values).filter { it.isNotBlank() }.distinct()
+
+    /** 화자 한 명 전체에 이름 붙이기 (시트). */
+    private fun speakerSheet(m: Meeting, spk: Int) {
+        val u = m.utts ?: return
+        val box = vbox(16)
+        box.addView(tv("이 화자의 문장 ${u.count { it.spk == spk }}개에 모두 적용해요", 12f, C.SUB))
+        val input = input("직접 입력 (예: 이광진 팀장 · 현업)", value = m.names[spk] ?: "")
+        val flow = vbox().apply { setPadding(0, dp(8), 0, dp(8)) }
+        var row = hbox(); var count = 0
+        candidates(m).forEach { c ->
+            if (count == 2) { flow.addView(row); row = hbox(); count = 0 }
+            row.addView(chip(c, "acc").apply { setOnClickListener { input.setText(c) } }, lp(WRAP, WRAP).apply { rightMargin = dp(6); bottomMargin = dp(6) })
+            count++
+        }
+        if (count > 0) flow.addView(row)
+        box.addView(flow); box.addView(input)
+        android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("화자${spk + 1}은 누구인가요?").setView(box)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("적용") { _, _ ->
+                val name = input.text.toString().trim()
+                val other = m.names.entries.firstOrNull { it.key != spk && it.value == name && name.isNotEmpty() }?.key
+                if (other != null) { u.forEach { if (it.spk == spk) it.spk = other }; m.names.remove(spk) }   // 같은 사람 → 합치기
+                else if (name.isEmpty()) m.names.remove(spk) else m.names[spk] = name
+                mergeUtts(m); MeetingStore.save(this, m); showHome(m.id, 0)
+            }.show()
+    }
+
+    /** 문장 하나만 다른 화자로. */
+    private fun reassign(m: Meeting, i: Int) {
+        val u = m.utts ?: return
+        val ids = u.map { it.spk }.distinct().sorted()
+        val labels = ids.map { "${it + 1}. ${m.label(it)}" } + "＋ 새 화자"
+        android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("이 문장의 화자")
+            .setItems(labels.toTypedArray()) { _, w ->
+                val target = if (w < ids.size) ids[w] else (ids.maxOrNull() ?: -1) + 1
+                u[i].spk = target
+                mergeUtts(m); MeetingStore.save(this, m)
+                if (w >= ids.size) speakerSheet(m, target) else showHome(m.id, 0)
+            }.setNegativeButton("취소", null).show()
+    }
+
+    private fun mergeUtts(m: Meeting) {
+        val u = m.utts ?: return
+        val out = ArrayList<Speakers.Utt>()
+        for (x in u) if (out.isNotEmpty() && out.last().spk == x.spk) {
+            val l = out.removeAt(out.size - 1); out.add(Speakers.Utt(l.ms, l.spk, l.text + " " + x.text))
+        } else out.add(x)
+        m.utts = out
+    }
+
+    // ----- 회의록 탭 -----
+    private val saveMinutes = Runnable { currentId?.let { id -> MeetingStore.get(this, id)?.let { MeetingStore.save(this, it) } } }
+
+    private fun minutesTab(m: Meeting, body: LinearLayout) {
+        if (m.status == "writing") {
+            progressBlock(body, "주제별 회의록 정리", m, "EAMS 회의록 양식 · 끝나면 푸시로 알려 드려요")
+            val p = tv(m.minutes, 13f, C.SUB)
+            preview = p
+            previewScroll = ScrollView(this).apply { background = box(C.SUNK, 12); setPadding(dp(14), dp(12), dp(14), dp(12)); addView(p) }
+            body.addView(previewScroll, lp(MATCH, 0, 1f).apply { topMargin = dp(12) })
+            return
+        }
+        if (m.minutes.isBlank()) {
+            body.addView(tv(if (m.status == "converting") "화자별 텍스트 전환이 끝나면 회의록을 만들 수 있어요." else "대화 탭에서 화자를 확인한 뒤 [회의록 작성]을 누르면 주제별로 정리해요.", 14f, C.SUB))
+            body.addView(View(this), lp(MATCH, 0, 1f))
+            body.addView(btn("회의록 작성", primary = true) { startWrite(m) }.apply { isEnabled = m.status != "converting" && m.lines.isNotEmpty() }, lp(WRAP, dp(48)))
+            return
+        }
+        val head = hbox()
+        head.addView(chip("EAMS 회의록 양식"))
+        head.addView(View(this), lp(0, 1, 1f))
+        head.addView(chip("✎ 눌러서 바로 수정", "acc"))
+        body.addView(head)
+        val edit = android.widget.EditText(this).apply {
+            setText(m.minutes); setTextColor(C.TEXT); textSize = 14f; background = null; gravity = Gravity.TOP or Gravity.START
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(e: android.text.Editable?) { m.minutes = e.toString(); ui.removeCallbacks(saveMinutes); ui.postDelayed(saveMinutes, 1000) }
+            })
+        }
+        body.addView(ScrollView(this).apply { background = box(C.SUNK, 12); setPadding(dp(12), dp(8), dp(12), dp(8)); addView(edit) }, lp(MATCH, 0, 1f).apply { topMargin = dp(10) })
+        val status = tv("", 12f, C.SUB)
+        val row = hbox().apply { setPadding(0, dp(10), 0, 0) }
+        fun gap() = row.addView(View(this), lp(dp(8), 1))
+        val save = btn("볼트에 저장", primary = true) {}
+        save.setOnClickListener {
+            save.isEnabled = false; status.text = "볼트에 저장하는 중…"
+            MeetingStore.save(this, m)
+            thread {
+                try {
+                    val gh = GitHub(Prefs.get(this, Prefs.GH_TOKEN), Prefs.repo(this))
+                    val date = fmt.format(Date(m.start)); val ymd = date.replace("-", "")
+                    val safe = m.name.replace(Regex("[\\\\/:*?\"<>|]"), "").replace(' ', '_')
+                    val folder = index?.minutesFolder(m.scope) ?: "대화/회의"
+                    val p1 = gh.createFile("$folder/${ymd}_${safe}_회의록.md", m.minutes, "회의록: ${m.name} ($date) — 회의 비서 앱")
+                    val p2 = gh.createFile("대화/회의/${date}_${safe}_실시간기록.md", Processor.transcriptMd(m), "회의 실시간 기록: ${m.name} ($date)")
+                    ui.post { status.text = "저장했어요: $p1 · $p2"; save.isEnabled = true }
+                } catch (e: Exception) { ui.post { status.text = "저장 실패: ${e.message}"; save.isEnabled = true } }
+            }
+        }
+        row.addView(save); gap()
+        row.addView(btn("회의록 공유") { share(m.minutes, "${m.name} 회의록") }); gap()
+        row.addView(btn("원문 공유") { share(Processor.transcriptText(m), "${m.name} 실시간 기록") }); gap()
+        row.addView(btn("다시 쓰기") { startWrite(m) })
+        body.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) })
+        body.addView(status)
+    }
+
+    // ----- 추천 자료 탭 -----
+    private fun refsTab(m: Meeting, body: LinearLayout) {
+        body.addView(tv("회의 중 추천됐던 자료 — 연 자료는 회의록 '근거 자료'에 들어가요", 12f, C.SUB))
+        val list = vbox()
+        body.addView(ScrollView(this).apply { addView(list) }, lp(MATCH, 0, 1f).apply { topMargin = dp(8) })
+        if (m.refs.isEmpty()) list.addView(tv("추천된 자료가 없어요.", 13f, C.DIM))
+        m.refs.forEach { r ->
+            val row = hbox().apply { background = rowBg(); setPadding(dp(12), dp(9), dp(12), dp(9)) }
+            row.addView(tv(when (r.kind) { "drive" -> "📄"; "web" -> "🔍"; else -> "📝" }, 15f), lp(WRAP, WRAP).apply { rightMargin = dp(8) })
+            val col = vbox()
+            col.addView(tv(r.title, 14f, C.TEXT, r.opened).apply { maxLines = 2 })
+            col.addView(tv(r.sub, 12f, C.SUB).apply { maxLines = 1 })
+            row.addView(col, lp(0, WRAP, 1f))
+            if (r.opened) row.addView(chip("열어 봄", "acc"))
+            if (r.link.isNotEmpty()) row.setOnClickListener { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(r.link))) } catch (_: Exception) {} }
+            list.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
+        }
+    }
+
+    // ---------- 새 회의: 캘린더 일정 고르기 ----------
+
+    private fun calendarPane(): View {
+        val pane = vbox()
+        val head = hbox()
+        head.addView(tv("새 회의 — 캘린더에서 고르기", 16f, C.TEXT, true), lp(0, WRAP, 1f))
+        head.addView(tabs(listOf("오늘", "내일"), dayOffset) { dayOffset = it; showCalendar() })
+        pane.addView(head)
+        val day = Date(System.currentTimeMillis() + dayOffset * 86400000L)
+        val sub = tv("${dayFmt.format(day)} · 일정을 고르면 메모에서 회의 이름·프로젝트·안건·참석자를 채워요", 12f, C.SUB).apply { setPadding(0, dp(6), 0, dp(8)) }
+        pane.addView(sub)
+        val list = vbox()
+        pane.addView(ScrollView(this).apply { addView(list) }, lp(MATCH, 0, 1f))
+        pane.addView(btn("＋ 일정 없이 신규 회의 — 바로 시작 (정보는 끝날 때 입력)") { startNewMeeting() }, lp(MATCH, dp(52)).apply { topMargin = dp(10) })
         if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
-            head.text = "캘린더"
             list.addView(tv("캘린더 일정을 보려면 권한이 필요해요.", 14f, C.SUB))
             list.addView(btn("캘린더 권한 허용") { requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), 2) }, lp(WRAP, dp(44)).apply { topMargin = dp(8) })
         } else {
-            head.text = (if (dayOffset == 0) "오늘" else "내일") + " 일정 불러오는 중…"
+            list.addView(tv("일정 불러오는 중…", 13f, C.DIM))
+            val off = dayOffset
             thread {
-                val events = try { CalendarRepo.day(this, dayOffset) } catch (e: Exception) { null }
+                val events = try { CalendarRepo.day(this, off) } catch (e: Exception) { null }
                 ui.post {
-                    if (screen != "home") return@post
-                    if (events == null) { head.text = "일정을 읽지 못했어요"; return@post }
-                    head.text = (if (dayOffset == 0) "오늘" else "내일") + " 일정 ${events.size}건 — 회의를 고르세요"
-                    if (events.isEmpty()) list.addView(tv("일정이 없어요. 왼쪽 [신규 회의]로 시작하세요.", 14f, C.DIM))
+                    if (off == 0 && events != null) todayEvents = events
+                    list.removeAllViews()
+                    if (events == null) { list.addView(tv("일정을 읽지 못했어요", 13f, C.WARN)); return@post }
+                    if (events.isEmpty()) list.addView(tv("일정이 없어요. 아래 [일정 없이 신규 회의]로 시작하세요.", 14f, C.DIM))
                     events.forEach { ev -> list.addView(eventRow(ev), lp(MATCH, WRAP).apply { bottomMargin = dp(6) }) }
                 }
             }
         }
-        setContentView(twoColumns(left, right))
+        return pane
     }
 
     private fun eventRow(ev: CalendarRepo.Event): View {
@@ -294,7 +671,7 @@ class MainActivity : Activity() {
     private fun showSetup(ev: CalendarRepo.Event) {
         screen = "setup"
         val left = vbox(0)
-        left.addView(tv("‹ 일정 목록", 14f, C.ACCTX).apply { setPadding(0, 0, 0, dp(10)); setOnClickListener { showHome() } })
+        left.addView(tv("‹ 일정", 14f, C.ACCTX).apply { setPadding(0, 0, 0, dp(10)); setOnClickListener { showHome(null, 0) } })
         left.addView(tv(ev.title.ifBlank { "(제목 없음)" }, 19f, C.TEXT, true))
         val whenTxt = if (ev.allDay) "종일" else hm.format(Date(ev.begin)) + " ~ " + hm.format(Date(ev.end))
         left.addView(tv(whenTxt + (if (ev.location.isNotBlank()) " · " + ev.location else ""), 13f, C.SUB).apply { setPadding(0, dp(4), 0, dp(12)) })
@@ -325,18 +702,31 @@ class MainActivity : Activity() {
 
         // 메모를 Claude로 풀어 채운다 (같은 일정·같은 메모면 저장해 둔 결과 재사용)
         val cacheKey = "fill:${ev.id}:${(ev.title + ev.memo + ev.attendees).hashCode()}"
+        // 메모 머리말(회의명:·프로젝트:·안건:·참석:)은 그대로 쓰고, 없는 칸만 Claude 추정으로 채운다
+        val labeled = Memo.parse(ev.memo)
+        fun applyLabels(): Int {
+            var n = 0
+            labeled.name?.let { nameIn.setText(it.replace(' ', '_')); n++ }
+            labeled.project?.let { p -> setSpinner(sp, (index?.scopes() ?: emptyList()).firstOrNull { it == p || it.endsWith("/$p") } ?: guessScope(p).ifEmpty { p }); n++ }
+            labeled.agenda?.let { if (it.isNotEmpty()) { agendaIn.setText(it.joinToString("\n")); n++ } }
+            labeled.people?.let { if (it.isNotEmpty()) { peopleIn.setText((it + ev.attendees.filter { a -> it.none { p -> p.contains(a) } }).joinToString("\n")); n++ } }
+            return n
+        }
         fun apply(o: JSONObject, note: String) {
             o.optString("name").takeIf { it.isNotBlank() }?.let { nameIn.setText(it) }
             setSpinner(sp, o.optString("scope"))
             o.optJSONArray("agenda")?.let { a -> if (a.length() > 0) agendaIn.setText((0 until a.length()).joinToString("\n") { a.optString(it) }) }
             o.optJSONArray("people")?.let { a -> if (a.length() > 0) peopleIn.setText((0 until a.length()).joinToString("\n") { a.optString(it) }) }
-            status.text = note
+            val n = applyLabels()
+            status.text = if (n > 0) "메모 머리말 ${n}칸은 그대로, 나머지는 메모에서 추정해 채웠어요." else note
         }
         val cached = Prefs.get(this, cacheKey)
         val key = Prefs.get(this, Prefs.CLAUDE_KEY)
         when {
+            labeled.name != null && labeled.project != null && labeled.agenda != null && labeled.people != null ->
+                { applyLabels(); status.text = "메모 머리말에서 모두 채웠어요." }
             cached.isNotEmpty() -> apply(JSONObject(cached), "캘린더 메모에서 채웠어요. 고칠 곳만 고치세요.")
-            key.isEmpty() -> { agendaIn.setText(ev.memo.trim()); status.text = "Claude 키가 없어 메모를 그대로 넣었어요." }
+            key.isEmpty() -> { agendaIn.setText(ev.memo.trim()); val n = applyLabels(); status.text = if (n > 0) "메모 머리말 ${n}칸을 채웠어요 (Claude 키가 없어 나머지는 메모 그대로)." else "Claude 키가 없어 메모를 그대로 넣었어요." }
             else -> {
                 status.text = "캘린더 메모에서 채우는 중…"
                 val sys = """
@@ -354,7 +744,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
                         Prefs.set(this, cacheKey, o.toString())
                         ui.post { if (screen == "setup") apply(o, "캘린더 메모에서 채웠어요. 고칠 곳만 고치세요.") }
                     } catch (e: Exception) {
-                        ui.post { if (screen == "setup") { if (agendaIn.text.isEmpty()) agendaIn.setText(ev.memo.trim()); status.text = "자동 채우기 실패 — 메모를 그대로 넣었어요 (${e.message?.take(60)})" } }
+                        ui.post { if (screen == "setup") { if (agendaIn.text.isEmpty()) agendaIn.setText(ev.memo.trim()); applyLabels(); status.text = "자동 채우기 실패 — 머리말과 메모를 그대로 넣었어요 (${e.message?.take(60)})" } }
                     }
                 }
             }
@@ -371,7 +761,11 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
             if (agenda.isNotEmpty()) agenda[0].state = 1
             startMeeting()
         }
-        setContentView(twoColumns(left, right))
+        // v3: 왼쪽 회의 목록 + 오른쪽 칸 안에 [일정·메모 | 준비 입력]
+        val pane = hbox().apply { gravity = Gravity.TOP }
+        pane.addView(left, lp(0, MATCH, 1f).apply { rightMargin = dp(14) })
+        pane.addView(right, lp(0, MATCH, 1.4f))
+        setContentView(split(pane))
     }
 
     private fun readyToRecord(): Boolean {
@@ -435,7 +829,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         renderAll()
 
         meetingStart = System.currentTimeMillis()
-        pcmFile.delete(); utts = null; speakerNames = emptyMap(); spkState = "none"
+        pcmFile.delete()
         recognizer = LiveRecognizer(this, pcmFile,
             onPartial = { t -> ui.post { onPartial(t) } },
             onFinal = { t, ms -> ui.post { onFinal(t, ms) } },
@@ -875,99 +1269,7 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
     }
 
     // ---------- 회의 종료 · 회의록 ----------
-    private fun msLabel(ms: Long): String { val s = ms / 1000; return "%02d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) }
-
-    private fun transcriptMd(date: String): String {
-        val sb = StringBuilder()
-        sb.append("---\ntype: 회의기록\ndate: $date\nmeeting: $meetingName\nscope: ${scope.ifEmpty { "전체" }}\n")
-        sb.append("source: 회의 비서 앱 실시간 인식(안드로이드 시스템 인텔리전스), ${if (utts != null) "화자는 기기에서 목소리로 나눈 뒤 Claude가 맥락으로 확인" else "화자 미구분"}, 오인식 포함\n---\n\n")
-        sb.append("# $meetingName — 실시간 기록 ($date)\n\n")
-        val u = utts
-        if (u != null) for (x in u) sb.append("[${msLabel(x.ms)}] **${spkLabel(x.spk)}**: ${x.text}\n\n")
-        else for (l in lines) sb.append("[${msLabel(l.ms)}]${if (l.filled) " (임시 글자로 보완)" else ""} ${l.text}\n\n")
-        return sb.toString()
-    }
-
-    // ---------- 회의 후 화자 구분: 목소리(기기 안) → Claude 맥락 검증 ----------
-    private val pcmFile by lazy { File(cacheDir, "meeting.pcm") }   // 화자 분리용 임시 소리 — 분석 뒤 바로 지움
-    private var utts: List<Speakers.Utt>? = null
-    private var speakerNames: Map<Int, String> = emptyMap()
-    @Volatile private var spkState = "none"      // none / running / done / failed
-    @Volatile private var spkProgress = ""
-    @Volatile private var spkNote = ""
-    private val spkWaiters = ArrayList<() -> Unit>()
-
-    private fun spkLabel(id: Int) = speakerNames[id]?.takeIf { it.isNotBlank() } ?: "화자${id + 1}"
-
-    private fun startSpeakerWork() {
-        if (lines.isEmpty() || !pcmFile.exists()) { spkState = "failed"; pcmFile.delete(); return }
-        spkState = "running"; spkProgress = "목소리로 화자 나누는 중…"; spkNote = ""
-        val snapshot = ArrayList(lines)
-        val key = Prefs.get(this, Prefs.CLAUDE_KEY)
-        thread {
-            try {
-                val segs = Speakers.diarize(this, pcmFile) { p -> spkProgress = p }
-                pcmFile.delete()
-                if (segs.isEmpty()) throw IllegalStateException("나눌 목소리 구간이 없어요")
-                val u = Speakers.assign(snapshot, segs).toMutableList()
-                var names = emptyMap<Int, String>()
-                if (key.isNotEmpty() && u.size > 1) {
-                    spkProgress = "대화 맥락으로 화자 확인하는 중…"
-                    val all = u.mapIndexed { i, x -> "[$i] S${x.spk + 1}: ${x.text}" }
-                    val body = if (all.sumOf { it.length } > 60000) all.take(250) + listOf("…(중략)…") + all.takeLast(250) else all
-                    val sys = """
-너는 라이언(유인우, 수행사 KSA의 PM·기획PL)의 회의록 보조다. 회의 녹음을 목소리로 화자를 나눈 결과(S1, S2 …)와 음성인식 글자를 받는다.
-- 목소리 구분은 대체로 맞지만, 짧은 맞장구·말 겹침·화자 바뀌는 경계에서 틀린다.
-- names: 참석자 목록·호칭(예: "김팀장님")·자기소개·역할에 맞는 발언으로 확신할 때만 이름을 붙인다. 모르면 역할이나 빈 문자열.
-- 같은 사람이 두 번호로 나뉜 것이 분명하면 same_as 로 묶는다.
-- fixes: 질문과 답이 같은 화자로 붙는 등 맥락상 분명히 틀린 문장만 고친다. 애매하면 고치지 않는다.
-- 음성인식 오인식(이엠에스→EAMS 등)은 문맥으로 해석한다.
-""".trimIndent()
-                    val user = "회의: $meetingName\n참석자:\n${participants.ifBlank { "(미입력)" }}\n\n화자 나눈 대화:\n" + body.joinToString("\n")
-                    // 이름 붙이기가 실패해도 목소리로 나눈 결과는 그대로 쓴다
-                    val res = try { Claude(key).labelSpeakers(sys, user) } catch (e: Exception) {
-                        spkNote = "이름 붙이기 1차 실패(${e.message?.take(200)}) — 다른 모델로 다시 시도"
-                        val first = e.message?.take(200)
-                        try { Claude(key).labelSpeakers(sys, user, "claude-haiku-5-5").also { spkNote = "화자 이름은 보조 모델로 붙였어요 (1차 오류: $first)" } } catch (e2: Exception) {
-                            spkNote = "화자 이름은 못 붙였어요(${e2.message?.take(200)}). 목소리로 나눈 '화자1·화자2'로 표시해요."; JSONObject()
-                        }
-                    }
-                    val m = HashMap<Int, String>(); val same = HashMap<Int, Int>()
-                    res.optJSONArray("names")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
-                        val id = o.optInt("id") - 1; m[id] = o.optString("name"); val sa = o.optInt("same_as", 0); if (sa > 0) same[id] = sa - 1 } }
-                    res.optJSONArray("fixes")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
-                        u.getOrNull(o.optInt("i", -1))?.spk = o.optInt("id") - 1 } }
-                    for (x in u) same[x.spk]?.let { x.spk = it }
-                    names = m
-                }
-                // 화자 수정 뒤 같은 화자 연속 문장은 합친다
-                val merged = ArrayList<Speakers.Utt>()
-                for (x in u) if (merged.isNotEmpty() && merged.last().spk == x.spk) {
-                    val l = merged.removeAt(merged.size - 1); merged.add(Speakers.Utt(l.ms, l.spk, l.text + " " + x.text))
-                } else merged.add(x)
-                ui.post { utts = merged; speakerNames = names; spkState = "done"; flushSpk() }
-            } catch (e: Throwable) {
-                pcmFile.delete()
-                ui.post { spkState = "failed"; spkProgress = "화자 구분 실패: ${e.message?.take(300)}"; flushSpk() }
-            }
-        }
-    }
-
-    private fun flushSpk() { val w = ArrayList(spkWaiters); spkWaiters.clear(); w.forEach { it() } }
-
-    /** 화자 구분이 끝나면(또는 실패하면) 실행. */
-    private fun whenSpeakersReady(cb: () -> Unit) { if (spkState == "running") spkWaiters.add(cb) else cb() }
-
-    /** 회의록·저장·공유에 쓰는 대화: 화자 구분이 됐으면 화자별, 아니면 시간별. */
-    private fun dialogue(): String {
-        val u = utts
-        return if (u != null) u.joinToString("\n") { "[${msLabel(it.ms)}] ${spkLabel(it.spk)}: ${it.text}" }
-        else lines.joinToString("\n") { "[${msLabel(it.ms)}] ${it.text}" }
-    }
-
-    /** 공유용 원문: 머리말 없이 시간과 문장만. */
-    private fun transcriptText(date: String): String =
-        "$meetingName — 실시간 기록 ($date)\n(음성인식 원문${if (utts != null) ", 화자는 목소리로 나눈 뒤 맥락으로 확인" else ", 화자 미구분"}·오인식 포함)\n\n" + dialogue()
+    private fun msLabel(ms: Long) = Processor.msLabel(ms)
 
     /** 안드로이드 공유창 (카톡·메일·메모 등). */
     private fun share(text: String, subject: String) {
@@ -978,6 +1280,9 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
         try { startActivity(Intent.createChooser(i, "공유하기")) } catch (_: Exception) { toast("공유하지 못했어요") }
     }
 
+    private val pcmFile by lazy { File(cacheDir, "meeting.pcm") }   // 화자 분리용 임시 소리 — 분석 뒤 바로 지움
+
+    /** 회의 종료 → 회의 기록을 저장하고, 바로 화자별 텍스트 전환을 시작한다. */
     private fun endMeeting() {
         webView?.destroy(); webView = null; webLoaded = ""; selectedWeb = null
         recognizer?.stop()
@@ -987,14 +1292,26 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
         if (tail.isNotEmpty()) lines.add(Line(endMs, tail, true, takeTimes(tail, endMs)))
         pending.setLength(0); lastPartial = ""
         inMeeting = false
-        startSpeakerWork()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (isNew) showEndNew() else showMinutes()
+        val m = Meeting(meetingStart).apply {
+            name = meetingName; scope = this@MainActivity.scope; participants = this@MainActivity.participants; place = meetingPlace
+            isNew = this@MainActivity.isNew; end = System.currentTimeMillis()
+            agenda = ArrayList(this@MainActivity.agenda.map { it.title })
+            agendaDone = HashSet(this@MainActivity.agenda.indices.filter { this@MainActivity.agenda[it].state == 2 })
+            lines = ArrayList(this@MainActivity.lines)
+            cards.forEach { c -> refs.add(Meeting.Ref("card", c.title, c.path, "", c.opened)) }
+            driveRecs.forEach { f -> refs.add(Meeting.Ref("drive", f.name, f.folder, f.url, false)) }
+            terms.forEach { t -> refs.add(Meeting.Ref("web", t.term, t.query, searchUrl(t.query), false)) }
+        }
+        MeetingStore.save(this, m)
+        if (m.lines.isEmpty()) { m.status = "speakers"; m.note = "받아 적은 내용이 없어요"; MeetingStore.save(this, m); pcmFile.delete() }
+        else Processor.convert(this, m, pcmFile)
+        if (isNew) showEndNew(m) else showHome(m.id, 0)
     }
 
     // ---------- 4. 신규 회의 종료: 대화에서 정보 추정 → 확인·수정 ----------
-    private fun showEndNew() {
-        screen = "endnew"
+    private fun showEndNew(m: Meeting) {
+        screen = "endnew"; currentId = m.id
         val endAt = meetingStart + (lines.lastOrNull()?.ms ?: 0L)
         val mins = ((System.currentTimeMillis() - meetingStart) / 60000).coerceAtLeast(1)
         val left = vbox(0)
@@ -1003,11 +1320,11 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
         left.addView(tv("${dayFmt.format(Date(meetingStart))} ${hm.format(Date(meetingStart))} ~ ${hm.format(Date(maxOf(endAt, System.currentTimeMillis())))} (${mins}분)", 14f, C.SUB))
         left.addView(tv("받아 적은 문장 ${lines.size}개 · 열어 본 자료 ${cards.count { it.opened }}건", 14f, C.SUB).apply { setPadding(0, dp(4), 0, 0) })
         left.addView(View(this), lp(MATCH, 0, 1f))
-        val makeBtn = btn("회의록 만들기", primary = true) {}
+        val makeBtn = btn("확인 — 화자별 텍스트 보기", primary = true) {}
         left.addView(makeBtn, lp(MATCH, dp(56)))
         val rawBtn = btn("입력 없이 원문 기록만 저장") {}
         left.addView(rawBtn, lp(MATCH, dp(48)).apply { topMargin = dp(8) })
-        left.addView(btn("원문 공유") { share(transcriptText(fmt.format(Date(meetingStart))), "실시간 기록 (${fmt.format(Date(meetingStart))})") }, lp(MATCH, dp(48)).apply { topMargin = dp(8) })
+        left.addView(btn("원문 공유") { share(Processor.transcriptText(m), "실시간 기록 (${fmt.format(Date(meetingStart))})") }, lp(MATCH, dp(48)).apply { topMargin = dp(8) })
         val saveStatus = tv("", 13f, C.SUB).apply { setPadding(0, dp(8), 0, 0) }
         left.addView(saveStatus)
 
@@ -1066,14 +1383,14 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         }
 
         fun takeForm() {
-            meetingName = nameIn.text.toString().trim().ifEmpty { "신규회의" }
-            scope = spinnerScope(sp)
-            participants = peopleIn.text.toString().trim()
-            agenda.clear()
-            agendaIn.text.toString().lines().map { it.trim().trimStart('-', '•', '·', ' ') }.filter { it.isNotEmpty() }
-                .forEach { agenda.add(AgendaItem(it).apply { state = 2 }) }
+            m.name = nameIn.text.toString().trim().ifEmpty { "신규회의" }; meetingName = m.name
+            m.scope = spinnerScope(sp); scope = m.scope
+            m.participants = peopleIn.text.toString().trim()
+            m.agenda = ArrayList(agendaIn.text.toString().lines().map { it.trim().trimStart('-', '•', '·', ' ') }.filter { it.isNotEmpty() })
+            m.agendaDone = HashSet(m.agenda.indices.toList())
+            MeetingStore.save(this, m)
         }
-        makeBtn.setOnClickListener { takeForm(); showMinutes() }
+        makeBtn.setOnClickListener { takeForm(); showHome(m.id, 0) }
         rawBtn.setOnClickListener {
             if (lines.isEmpty()) { toast("받아 적은 내용이 없어요"); return@setOnClickListener }
             takeForm(); rawBtn.isEnabled = false; saveStatus.text = "원문 기록 저장 중…"
@@ -1081,8 +1398,8 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
             thread {
                 try {
                     val gh = GitHub(Prefs.get(this, Prefs.GH_TOKEN), Prefs.repo(this))
-                    val safe = meetingName.replace(Regex("[\\\\/:*?\"<>|]"), "").replace(' ', '_')
-                    val p = gh.createFile("대화/회의/${date}_${safe}_실시간기록.md", transcriptMd(date), "회의 실시간 기록: $meetingName ($date)")
+                    val safe = m.name.replace(Regex("[\\\\/:*?\"<>|]"), "").replace(' ', '_')
+                    val p = gh.createFile("대화/회의/${date}_${safe}_실시간기록.md", Processor.transcriptMd(m), "회의 실시간 기록: ${m.name} ($date)")
                     ui.post { saveStatus.text = "저장했어요: $p" }
                 } catch (e: Exception) { ui.post { saveStatus.text = "저장 실패: ${e.message}"; rawBtn.isEnabled = true } }
             }
@@ -1090,155 +1407,6 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         setContentView(twoColumns(left, right))
     }
 
-    private var minutesMd = ""
-
-    private fun showMinutes() {
-        screen = "minutes"
-        val date = fmt.format(Date(meetingStart))
-        val root = vbox(16).apply { setBackgroundColor(C.BG) }
-        val head = hbox()
-        head.addView(tv("회의록", 22f, C.TEXT, true), lp(0, WRAP, 1f))
-        head.addView(chip("직접 고칠 수 있어요"))
-        root.addView(head)
-        val status = tv("회의록을 작성하는 중입니다 (1~2분)…", 14f, C.SUB)
-        root.addView(status)
-        // 회의록 본문: 화면에서 바로 고친다 (저장·공유는 고친 내용으로)
-        val body = android.widget.EditText(this).apply {
-            setTextColor(C.TEXT); textSize = 15f; background = null; gravity = Gravity.TOP or Gravity.START
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            hint = "회의록이 여기에 나와요"; setHintTextColor(C.DIM); isEnabled = false
-        }
-        val scroll = ScrollView(this).apply { background = box(C.PANEL, 16, 1); setPadding(dp(16), dp(12), dp(16), dp(12)); addView(body) }
-        root.addView(scroll, lp(MATCH, 0, 1f).apply { topMargin = dp(8); bottomMargin = dp(12) })
-        val row = hbox()
-        val shareMin = btn("회의록 공유") { share(body.text.toString(), "$meetingName 회의록 ($date)") }.apply { isEnabled = false }
-        val saveBtn = btn("볼트에 저장", primary = true) {}
-        saveBtn.isEnabled = false
-        saveBtn.setOnClickListener {
-            saveBtn.isEnabled = false; status.text = "볼트에 저장하는 중…"
-            val md = body.text.toString()
-            thread {
-                try {
-                    val gh = GitHub(Prefs.get(this, Prefs.GH_TOKEN), Prefs.repo(this))
-                    val ymd = date.replace("-", "")
-                    val safe = meetingName.replace(Regex("[\\\\/:*?\"<>|]"), "").replace(' ', '_')
-                    val folder = index?.minutesFolder(scope) ?: "대화/회의"
-                    val p1 = gh.createFile("$folder/${ymd}_${safe}_회의록.md", md, "회의록: $meetingName ($date) — 회의 비서 앱")
-                    val p2 = gh.createFile("대화/회의/${date}_${safe}_실시간기록.md", transcriptMd(date), "회의 실시간 기록: $meetingName ($date)")
-                    ui.post { status.text = "저장했습니다:\n$p1\n$p2" }
-                } catch (e: Exception) { ui.post { status.text = "저장 실패: ${e.message}"; saveBtn.isEnabled = true } }
-            }
-        }
-        // 화자 구분이 뒤에서 끝나면, 원하면 화자를 반영해 다시 쓴다
-        val redo = btn("화자 반영해 다시 쓰기") {}.apply { visibility = View.GONE }
-        redo.setOnClickListener {
-            redo.visibility = View.GONE; saveBtn.isEnabled = false; shareMin.isEnabled = false; body.isEnabled = false
-            writeMinutes(date, status, body, saveBtn, shareMin)
-        }
-        fun gap() = View(this).also { row.addView(it, lp(dp(8), 1)) }
-        row.addView(saveBtn); gap(); row.addView(shareMin); gap()
-        row.addView(btn("원문 공유") { share(transcriptText(date), "$meetingName 실시간 기록 ($date)") }); gap()
-        row.addView(redo); gap()
-        row.addView(btn("처음으로") { showHome(); if (indexFile.exists()) loadIndex() })
-        root.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) })
-        setContentView(root)
-
-        if (lines.isEmpty()) { status.text = "받아 적은 내용이 없어 회의록을 만들지 않았습니다."; return }
-        // 기다리지 않고 바로 쓴다. 화자 구분은 뒤에서 계속 돌고, 끝나면 원문(공유·저장)에 반영된다.
-        writeMinutes(date, status, body, saveBtn, shareMin)
-        whenSpeakersReady {
-            if (screen != "minutes") return@whenSpeakersReady
-            if (utts != null) { redo.visibility = View.VISIBLE; toast("화자 구분 끝 — 원문 공유·저장에 반영했어요") }
-        }
-    }
-
-    private val dayKo = SimpleDateFormat("yyyy-MM-dd(E)", Locale.KOREA)
-
-    private fun writeMinutes(date: String, status: TextView, body: android.widget.EditText, saveBtn: android.widget.Button, shareMin: android.widget.Button) {
-        val key = Prefs.get(this, Prefs.CLAUDE_KEY)
-        if (key.isEmpty()) {
-            minutesMd = transcriptMd(date); body.setText(minutesMd); body.isEnabled = true
-            status.text = "Claude 키가 없어 실시간 기록만 넣었어요."; saveBtn.isEnabled = true; shareMin.isEnabled = true; return
-        }
-        status.text = "회의록을 작성하는 중입니다 (1~2분). 다른 앱을 써도 되고, 끝나면 알림으로 알려 드려요."
-        MinutesService.start(this, "$meetingName 회의록을 작성하고 있어요")
-        val opened = cards.filter { it.opened }.joinToString("\n") { "- ${it.title} — ${it.path}" }.ifEmpty { "(없음)" }
-        val agendaState = agenda.mapIndexed { i, a -> "${i + 1}. ${a.title} (${listOf("대기", "진행 중", "완료")[a.state]})" }.joinToString("\n")
-        val hasSpk = utts != null
-        val endAt = meetingStart + (lines.lastOrNull()?.ms ?: 0L)
-        val sys = """
-너는 라이언(유인우, 수행사 KSA의 PM·기획PL)의 회의록 작성 보조다. 회의 비서 앱이 실시간 음성인식으로 받아 적은 기록으로, 라이언이 EAMS 회의록을 쓰는 방식 그대로 마크다운 회의록을 쓴다.
-
-원칙:
-- 원문에 충실하게. 기록에 없는 결정·담당자·수치·일정은 만들지 않는다(모르면 '미정'). 추정은 하지 않는다.
-- 음성인식 오인식(결제→결재, 이엠에스/EMS→EAMS, 포스트→호스트, 대본→DevOn, 플래타→Fleta, 타듬→TADDM 등)은 문맥으로 바로잡는다.
-- 인사말·여담·잡담은 뺀다.
-- ${if (hasSpk) "기록의 화자는 기기에서 목소리로 나눈 뒤 맥락으로 확인한 것이다. '화자3'처럼 이름이 없는 화자는 맥락상 분명할 때만 소속·이름을 붙인다." else "기록에는 화자 표시가 없다. 참석자 목록과 발언 내용(질문·답·호칭·역할)으로 화자가 분명할 때만 적고, 애매하면 [소속 미상]으로 쓴다."}
-
-형식 (반드시 이 구조):
----
-type: 회의록
-project: (프로젝트, 예: EAMS)
-date: YYYY-MM-DD
-attendees: [이름, 이름, …]
-source: 회의 비서 앱 실시간 기록(${if (hasSpk) "화자 자동 구분" else "화자 미구분"})
-tags: [프로젝트, 회의록, 핵심 주제어 …]
----
-
-# YYYY.MM.DD 회의명 — 핵심 주제 한 줄
-
-> **일시** YYYY-MM-DD(요일) 시작~끝
-> **장소** (모르면 미기재)
-> **참석** [수행사 KSA] 이름 직함(역할), … / [현업 소속] 이름 직함, … / [기타 소속] …
-> **안건** ① … ② … ③ …
-
-범례 ■ 수행사(KSA) ■ 현업 ■ 기타
-※ 녹취 STT 오인식은 문맥으로 바로잡아 정리함. 시각은 녹취 기준.
-
----
-
-# 1부. (큰 주제)   ← 회의가 짧으면 '# 1부' 없이 바로 질문 목록
-
-**1) 물음표로 끝나는 질문형 소제목?**
-- [소속 : 이름 직함] 발언 요지를 원문에 가깝게 개조식으로. 합의·결론은 **굵게**.
-- [소속 : 이름 직함] …
-
-**2) …?**
-…
-
----
-
-# 부록. 확인·후속 요청 사항
-
-**현업(소속) 확인**
-1. …
-
-**수행사(KSA) 후속**
-1. …
-
-- 마크다운 본문만 출력한다. 앞뒤 설명을 붙이지 않는다.
-""".trimIndent()
-        val user = "회의 이름: $meetingName\n일시: ${dayKo.format(Date(meetingStart))} ${hm.format(Date(meetingStart))}~${hm.format(Date(endAt))}\n" +
-            "장소: ${meetingPlace.ifBlank { "(미기재)" }}\n회의 범위: ${scope.ifEmpty { "전체" }}\n참석자:\n${participants.ifBlank { "(미입력)" }}\n\n" +
-            "안건과 상태:\n${agendaState.ifEmpty { "(없음)" }}\n\n회의 중 열어 본 자료:\n$opened\n\n실시간 기록${if (hasSpk) "(화자 구분)" else ""}:\n" + dialogue()
-        thread {
-            try {
-                val md = Claude(key).minutes(sys, user)
-                ui.post {
-                    minutesMd = md; body.setText(md); body.isEnabled = true
-                    status.text = (if (spkNote.isNotEmpty()) spkNote + "\n" else "") + "완성! 고칠 곳은 바로 고치고 [회의록 공유]·[볼트에 저장] 하세요."
-                    saveBtn.isEnabled = true; shareMin.isEnabled = true
-                    MinutesService.finish(this, "회의록 완성", "$meetingName — 눌러서 확인·공유하세요")
-                }
-            } catch (e: Exception) {
-                ui.post {
-                    status.text = "회의록 작성 실패: ${e.message}\n실시간 기록만 넣었어요."
-                    val t = transcriptMd(date); minutesMd = t; body.setText(t); body.isEnabled = true; saveBtn.isEnabled = true; shareMin.isEnabled = true
-                    MinutesService.finish(this, "회의록 작성 실패", "$meetingName — 실시간 기록만 저장·공유할 수 있어요")
-                }
-            }
-        }
-    }
 
     override fun onDestroy() {
         recognizer?.stop()

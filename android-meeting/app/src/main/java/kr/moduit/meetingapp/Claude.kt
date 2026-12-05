@@ -167,6 +167,40 @@ class Claude(private val key: String) {
         return JSONObject()
     }
 
+    /** 회의록 작성 — 글자가 나오는 대로 onText 로 넘긴다(진행 막대·미리 보기용). 다 쓴 마크다운을 돌려준다. */
+    fun minutesStream(system: String, user: String, onText: (String) -> Unit): String {
+        val body = JSONObject()
+            .put("model", "claude-sonnet-5-5")
+            .put("max_tokens", 16000)
+            .put("stream", true)
+            .put("system", system)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", user)))
+        val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"; c.connectTimeout = 15000; c.readTimeout = 120000; c.doOutput = true
+        c.setRequestProperty("x-api-key", key)
+        c.setRequestProperty("anthropic-version", "2023-06-01")
+        c.setRequestProperty("content-type", "application/json")
+        c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        if (c.responseCode !in 200..299) {
+            val s = c.errorStream?.bufferedReader()?.readText().orEmpty()
+            val msg = try { JSONObject(s).optJSONObject("error")?.optString("message") } catch (_: Exception) { null }
+            throw IOException("Claude 응답 ${c.responseCode}: ${msg ?: s.take(300)}")
+        }
+        val sb = StringBuilder()
+        c.inputStream.bufferedReader(Charsets.UTF_8).useLines { seq ->
+            for (line in seq) {
+                if (!line.startsWith("data:")) continue
+                val j = try { JSONObject(line.substring(5).trim()) } catch (_: Exception) { continue }
+                when (j.optString("type")) {
+                    "content_block_delta" -> j.optJSONObject("delta")?.takeIf { it.optString("type") == "text_delta" }?.let {
+                        sb.append(it.optString("text")); onText(sb.toString()) }
+                    "error" -> throw IOException("Claude 오류: ${j.optJSONObject("error")?.optString("message")}")
+                }
+            }
+        }
+        return sb.toString().trim()
+    }
+
     /** 회의록 작성 (마크다운 반환). */
     fun minutes(system: String, user: String): String {
         val body = JSONObject()
