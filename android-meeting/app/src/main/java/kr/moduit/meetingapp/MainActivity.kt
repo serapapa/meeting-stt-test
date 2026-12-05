@@ -123,6 +123,7 @@ class MainActivity : Activity() {
     }
 
     private fun applyBars() {
+        window.decorView   // 창 바탕을 먼저 만들어야 상태 표시줄 설정이 된다 (없으면 앱이 멈춤)
         window.statusBarColor = C.BG
         window.navigationBarColor = C.BG
         val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
