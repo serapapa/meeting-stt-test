@@ -1,0 +1,153 @@
+package kr.moduit.meetingapp
+
+import android.util.JsonReader
+import java.io.File
+import java.io.InputStreamReader
+import java.util.zip.GZIPInputStream
+import kotlin.math.ln
+
+/** 볼트 검색 색인: 노트 목록 + 조각, 한글 두 글자 단위 BM25 검색. */
+class VaultIndex private constructor(
+    val notes: List<Note>,
+    val chunks: List<Chunk>,
+    val built: String
+) {
+    data class Note(val id: Int, val path: String, val title: String, val date: String, val summary: String)
+    data class Chunk(val id: Int, val note: Int, val head: String, val text: String)
+    data class Hit(val chunk: Chunk, val note: Note, val score: Float)
+
+    private val vocab = HashMap<String, Int>()
+    private lateinit var postStart: IntArray
+    private lateinit var postDoc: IntArray
+    private lateinit var postTf: IntArray
+    private lateinit var docLen: IntArray
+    private var avgLen = 1f
+
+    companion object {
+        private val WORD = Regex("[0-9a-z]+|[가-힣]+")
+
+        fun tokens(s: String): List<String> {
+            val out = ArrayList<String>()
+            for (m in WORD.findAll(s.lowercase())) {
+                val w = m.value
+                if (w[0] in '가'..'힣') {
+                    if (w.length == 1) out.add(w) else for (i in 0 until w.length - 1) out.add(w.substring(i, i + 2))
+                } else if (w.length > 1) out.add(w)
+            }
+            return out
+        }
+
+        fun load(file: File): VaultIndex {
+            val notes = ArrayList<Note>(); val chunks = ArrayList<Chunk>(); var built = ""
+            JsonReader(InputStreamReader(GZIPInputStream(file.inputStream().buffered(1 shl 16)), Charsets.UTF_8)).use { r ->
+                r.beginObject()
+                while (r.hasNext()) {
+                    when (r.nextName()) {
+                        "built" -> built = r.nextString()
+                        "notes" -> {
+                            r.beginArray()
+                            while (r.hasNext()) {
+                                var i = 0; var p = ""; var t = ""; var d = ""; var s = ""
+                                r.beginObject()
+                                while (r.hasNext()) when (r.nextName()) {
+                                    "i" -> i = r.nextInt(); "p" -> p = r.nextString(); "t" -> t = r.nextString()
+                                    "d" -> d = r.nextString(); "s" -> s = r.nextString(); else -> r.skipValue()
+                                }
+                                r.endObject(); notes.add(Note(i, p, t, d, s))
+                            }
+                            r.endArray()
+                        }
+                        "chunks" -> {
+                            r.beginArray()
+                            while (r.hasNext()) {
+                                var n = 0; var h = ""; var x = ""
+                                r.beginObject()
+                                while (r.hasNext()) when (r.nextName()) {
+                                    "n" -> n = r.nextInt(); "h" -> h = r.nextString(); "x" -> x = r.nextString(); else -> r.skipValue()
+                                }
+                                r.endObject(); chunks.add(Chunk(chunks.size, n, h, x))
+                            }
+                            r.endArray()
+                        }
+                        else -> r.skipValue()
+                    }
+                }
+                r.endObject()
+            }
+            return VaultIndex(notes, chunks, built).also { it.build() }
+        }
+    }
+
+    private fun build() {
+        val n = chunks.size
+        docLen = IntArray(n)
+        val perDoc = arrayOfNulls<IntArray>(n) // [termId, tf, termId, tf ...]
+        val df = ArrayList<Int>()
+        for (c in chunks) {
+            val note = notes[c.note]
+            val toks = tokens(note.title + " " + note.title + " " + c.head + " " + c.text)
+            docLen[c.id] = toks.size
+            val counts = HashMap<Int, Int>()
+            for (t in toks) {
+                val id = vocab.getOrPut(t) { df.add(0); vocab.size }
+                counts[id] = (counts[id] ?: 0) + 1
+            }
+            val arr = IntArray(counts.size * 2); var k = 0
+            for ((t, f) in counts) { arr[k++] = t; arr[k++] = f; df[t] = df[t] + 1 }
+            perDoc[c.id] = arr
+        }
+        avgLen = docLen.average().toFloat().coerceAtLeast(1f)
+        postStart = IntArray(vocab.size + 1)
+        for (t in 0 until vocab.size) postStart[t + 1] = postStart[t] + df[t]
+        postDoc = IntArray(postStart[vocab.size]); postTf = IntArray(postDoc.size)
+        val fill = postStart.copyOf()
+        for (d in 0 until n) {
+            val arr = perDoc[d] ?: continue
+            var k = 0
+            while (k < arr.size) { val t = arr[k]; val p = fill[t]++; postDoc[p] = d; postTf[p] = arr[k + 1]; k += 2 }
+            perDoc[d] = null
+        }
+    }
+
+    /** 질의로 노트별 최고 조각을 찾는다. scope로 시작하는 경로는 점수를 올린다. */
+    fun search(query: String, limit: Int, scope: String = "", exclude: Set<Int> = emptySet()): List<Hit> {
+        val n = chunks.size
+        val score = FloatArray(n)
+        val qt = tokens(query).groupingBy { it }.eachCount()
+        for ((t, qf) in qt) {
+            val id = vocab[t] ?: continue
+            val s = postStart[id]; val e = postStart[id + 1]; val dfv = e - s
+            val idf = ln(1.0 + (n - dfv + 0.5) / (dfv + 0.5)).toFloat()
+            for (p in s until e) {
+                val d = postDoc[p]; val f = postTf[p].toFloat()
+                score[d] += qf.coerceAtMost(3) * idf * f * 2.2f / (f + 1.2f * (0.25f + 0.75f * docLen[d] / avgLen))
+            }
+        }
+        if (scope.isNotEmpty()) for (d in 0 until n) if (score[d] > 0 && notes[chunks[d].note].path.startsWith(scope)) score[d] *= 1.4f
+        val order = (0 until n).filter { score[it] > 0 && it !in exclude }.sortedByDescending { score[it] }
+        val seen = HashSet<Int>(); val out = ArrayList<Hit>()
+        for (d in order) {
+            val c = chunks[d]
+            if (!seen.add(c.note)) continue
+            out.add(Hit(c, notes[c.note], score[d]))
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
+    /** 회의 범위로 고를 만한 폴더 목록 (노트 20개 이상인 3단계 폴더). */
+    fun scopes(): List<String> {
+        val cnt = HashMap<String, Int>()
+        for (nt in notes) {
+            val parts = nt.path.split("/")
+            if (parts.size >= 4) { val k = parts.take(3).joinToString("/"); cnt[k] = (cnt[k] ?: 0) + 1 }
+            if (parts.size >= 3) { val k = parts.take(2).joinToString("/"); cnt[k] = (cnt[k] ?: 0) + 1 }
+        }
+        return cnt.filter { it.value >= 20 }.keys.sorted()
+    }
+
+    fun minutesFolder(scope: String): String {
+        if (scope.isNotEmpty() && notes.any { it.path.startsWith("$scope/회의록/") }) return "$scope/회의록"
+        return "대화/회의"
+    }
+}

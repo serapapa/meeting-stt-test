@@ -1,0 +1,54 @@
+name: 회의 비서 앱 빌드
+
+on:
+  push:
+    paths:
+      - "android-meeting/**"
+      - ".github/workflows/meeting.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: APK 만들기
+        working-directory: android-meeting
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon 2>&1 | tee ../build.log
+
+      - name: APK 이름 정리
+        run: cp android-meeting/app/build/outputs/apk/release/app-release.apk meeting-app.apk && ls -lh meeting-app.apk
+
+      - name: 다운로드용으로 올리기
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: meeting-app-${{ github.run_number }}
+          name: 회의 비서 앱 ${{ github.run_number }}
+          body: "폴드8에서 meeting-app.apk 를 눌러 내려받아 설치하세요."
+          files: meeting-app.apk
+          make_latest: false
+
+      - name: 빌드 실패 기록 남기기
+        if: failure()
+        run: |
+          grep -E "^e: |error:|FAILURE|What went wrong" -A3 build.log | head -80 > fail.md || true
+          echo "" >> fail.md
+          tail -40 build.log >> fail.md
+          gh release create "meeting-fail-${{ github.run_number }}" --prerelease --title "회의 비서 앱 빌드 실패 ${{ github.run_number }}" --notes-file fail.md
+        env:
+          GH_TOKEN: ${{ github.token }}
