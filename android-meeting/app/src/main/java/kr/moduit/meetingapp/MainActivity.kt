@@ -79,8 +79,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = C.BG
-        window.navigationBarColor = C.BG
+        C.apply(this)
+        setTheme(if (C.dark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
+        applyBars()
         val need = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CALENDAR)
             .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 2)
@@ -96,8 +97,28 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (inMeeting) layoutMeeting() else if (screen == "home") showHome()
+        val wasDark = C.dark
+        C.apply(this)
+        if (wasDark != C.dark) {
+            // 폰의 다크 모드가 바뀜 → 색을 바꿔 다시 그린다
+            applyBars()
+            if (inMeeting) { buildMeetingViews(); layoutMeeting(); renderAll(); return }
+        }
+        if (inMeeting) layoutMeeting() else if (screen == "home") showHome() else if (screen == "settings") showSettings()
     }
+
+    private fun applyBars() {
+        window.statusBarColor = C.BG
+        window.navigationBarColor = C.BG
+        val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.insetsController?.setSystemBarsAppearance(if (C.dark) 0 else light, light)
+        window.decorView.setBackgroundColor(C.BG)
+    }
+
+    private fun themed(): android.content.Context =
+        android.view.ContextThemeWrapper(this, if (C.dark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
+
+    private fun dialogTheme() = if (C.dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
@@ -140,7 +161,7 @@ class MainActivity : Activity() {
     private fun scopeList(): List<String> = listOf("전체") + (index?.scopes() ?: emptyList())
 
     private fun scopeSpinner(selected: String): Spinner {
-        val sp = Spinner(this).apply { background = box(C.PANEL, 8, 1) }
+        val sp = Spinner(themed()).apply { background = box(C.PANEL, 8, 1) }
         val list = ArrayList(scopeList())
         if (selected.isNotEmpty() && selected !in list) list.add(selected)
         sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, list)
@@ -176,8 +197,9 @@ class MainActivity : Activity() {
     private fun twoColumns(left: View, right: View): View {
         val w = resources.configuration.screenWidthDp
         val root: LinearLayout
+        for (v in listOf(left, right)) { v.background = box(C.PANEL, 16, 1); v.setPadding(dp(16), dp(14), dp(16), dp(14)) }
         if (w >= 480) {
-            root = hbox().apply { gravity = Gravity.TOP; setPadding(dp(16), dp(16), dp(16), dp(16)); setBackgroundColor(C.BG) }
+            root = hbox().apply { gravity = Gravity.TOP; setPadding(dp(12), dp(12), dp(12), dp(12)); setBackgroundColor(C.BG) }
             root.addView(left, lp(0, MATCH, 1f).apply { rightMargin = dp(12) })
             root.addView(right, lp(0, MATCH, 2f))
             return root
@@ -199,20 +221,16 @@ class MainActivity : Activity() {
         val left = vbox(0)
         left.addView(tv("회의 비서", 22f, C.TEXT, true))
         left.addView(tv(dayFmt.format(day), 15f, C.SUB).apply { setPadding(0, dp(4), 0, dp(12)) })
-        val tabs = hbox()
-        listOf("오늘" to 0, "내일" to 1).forEach { (label, off) ->
-            tabs.addView(btn(label, primary = dayOffset == off) { dayOffset = off; showHome() }, lp(0, dp(44), 1f).apply { rightMargin = dp(6) })
-        }
-        left.addView(tabs)
+        left.addView(tabs(listOf("오늘", "내일"), dayOffset) { dayOffset = it; showHome() }, lp(WRAP, WRAP))
         left.addView(btn("＋ 신규 회의 — 바로 시작", primary = true) { startNewMeeting() }, lp(MATCH, dp(56)).apply { topMargin = dp(16) })
         left.addView(tv("신규 회의는 이름·안건 없이 시작하고, 끝날 때 입력해요.", 13f, C.DIM).apply { setPadding(0, dp(6), 0, 0) })
         left.addView(View(this), lp(MATCH, 0, 1f))
-        indexStatus = tv(indexLabel(), 12f, C.DIM).apply { setPadding(0, dp(16), 0, dp(6)) }
-        left.addView(indexStatus)
-        left.addView(btn("설정") { showSettings() }, lp(MATCH, dp(44)))
+        indexStatus = tv(indexLabel(), 13f, C.TEXT)
+        left.addView(kv("색인", indexStatus!!).apply { (getChildAt(0).layoutParams as LinearLayout.LayoutParams).width = dp(44) }, lp(MATCH, WRAP).apply { topMargin = dp(12) })
+        left.addView(btn("설정") { showSettings() }, lp(MATCH, dp(48)).apply { topMargin = dp(8) })
 
-        val right = vbox(12).apply { background = box(C.PANEL, 10) }
-        val head = tv("", 15f, C.SUB, true)
+        val right = vbox()
+        val head = tv("", 15f, C.TEXT, true)
         right.addView(head)
         val list = vbox()
         right.addView(ScrollView(this).apply { addView(list) }, lp(MATCH, 0, 1f).apply { topMargin = dp(8) })
@@ -238,15 +256,15 @@ class MainActivity : Activity() {
     }
 
     private fun eventRow(ev: CalendarRepo.Event): View {
-        val row = hbox().apply { gravity = Gravity.TOP; background = box(C.BG, 8, 1); setPadding(dp(12), dp(10), dp(12), dp(10)) }
+        val row = hbox().apply { gravity = Gravity.TOP; background = rowBg(); setPadding(dp(14), dp(12), dp(14), dp(12)) }
         val time = if (ev.allDay) "종일" else hm.format(Date(ev.begin)) + "\n" + hm.format(Date(ev.end))
-        row.addView(tv(time, 14f, C.ACCENT, true), lp(dp(56), WRAP))
+        row.addView(tv(time, 14f, C.ACCTX, true), lp(dp(56), WRAP))
         val col = vbox()
         col.addView(tv(ev.title.ifBlank { "(제목 없음)" }, 16f, C.TEXT, true).apply { maxLines = 2 })
         val sub = listOfNotNull(ev.location.takeIf { it.isNotBlank() }, ev.memo.lines().firstOrNull { it.isNotBlank() }?.trim()).joinToString(" · ")
         if (sub.isNotEmpty()) col.addView(tv(sub, 13f, C.SUB).apply { maxLines = 2 })
         val g = guessScope(ev.title + " " + ev.memo)
-        if (g.isNotEmpty()) col.addView(tv("📁 " + g.substringAfterLast('/'), 12f, C.OK, true).apply { setPadding(0, dp(4), 0, 0) })
+        if (g.isNotEmpty()) col.addView(chip("📁 " + g.substringAfterLast('/'), "ok"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
         row.addView(col, lp(0, WRAP, 1f))
         row.addView(tv("›", 22f, C.DIM))
         row.setOnClickListener { showSetup(ev) }
@@ -257,22 +275,22 @@ class MainActivity : Activity() {
     private fun showSetup(ev: CalendarRepo.Event) {
         screen = "setup"
         val left = vbox(0)
-        left.addView(tv("‹ 일정 목록", 14f, C.ACCENT).apply { setPadding(0, 0, 0, dp(10)); setOnClickListener { showHome() } })
+        left.addView(tv("‹ 일정 목록", 14f, C.ACCTX).apply { setPadding(0, 0, 0, dp(10)); setOnClickListener { showHome() } })
         left.addView(tv(ev.title.ifBlank { "(제목 없음)" }, 19f, C.TEXT, true))
         val whenTxt = if (ev.allDay) "종일" else hm.format(Date(ev.begin)) + " ~ " + hm.format(Date(ev.end))
         left.addView(tv(whenTxt + (if (ev.location.isNotBlank()) " · " + ev.location else ""), 13f, C.SUB).apply { setPadding(0, dp(4), 0, dp(12)) })
         left.addView(tv("캘린더 메모", 13f, C.SUB, true))
-        val memoBox = tv(ev.memo.ifBlank { "(메모 없음)" }, 13f, C.SUB).apply { background = box(C.BG, 6, 1); setPadding(dp(10), dp(8), dp(10), dp(8)) }
+        val memoBox = tv(ev.memo.ifBlank { "(메모 없음)" }, 13f, C.SUB).apply { background = box(C.SUNK, 10); setPadding(dp(12), dp(10), dp(12), dp(10)) }
         left.addView(ScrollView(this).apply { addView(memoBox) }, lp(MATCH, 0, 1f).apply { topMargin = dp(4) })
         val startBtn = btn("● 회의 시작", primary = true) {}
         left.addView(startBtn, lp(MATCH, dp(56)).apply { topMargin = dp(12) })
 
-        val right = vbox(14).apply { background = box(C.PANEL, 10) }
+        val right = vbox()
         val status = tv("", 13f, C.WARN)
         right.addView(status)
         val form = vbox()
         right.addView(ScrollView(this).apply { addView(form) }, lp(MATCH, 0, 1f))
-        fun label(s: String) = form.addView(tv(s, 13f, C.SUB, true), lp(MATCH, WRAP).apply { topMargin = dp(12) })
+        fun label(s: String) = form.addView(tv(s, 12f, C.SUB, true), lp(MATCH, WRAP).apply { topMargin = dp(14); bottomMargin = dp(4) })
         label("회의 이름")
         val nameIn = input("예: EAMS_기술협상2차", value = ev.title.trim().replace(' ', '_'))
         form.addView(nameIn)
@@ -367,6 +385,11 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         val g = field("깃허브 토큰 (ryan-archive 읽기·쓰기)", Prefs.GH_TOKEN, "github_pat_…", true)
         val r = field("볼트 저장소", Prefs.GH_REPO, "serapapa/ryan-archive", false)
         if (r.text.isEmpty()) r.setText("serapapa/ryan-archive")
+        root.addView(tv("화면 밝기", 14f, C.SUB, true), lp(MATCH, WRAP).apply { topMargin = dp(16); bottomMargin = dp(6) })
+        val modes = listOf("auto", "dark", "light")
+        root.addView(tabs(listOf("폰 설정 따라", "항상 어둡게", "항상 밝게"), modes.indexOf(Prefs.get(this, "theme", "auto")).coerceAtLeast(0)) {
+            Prefs.set(this, "theme", modes[it]); C.apply(this); applyBars(); showSettings()
+        }, lp(WRAP, WRAP))
         val row = hbox()
         row.addView(btn("저장", primary = true) {
             Prefs.set(this, Prefs.CLAUDE_KEY, k.text.toString().trim())
@@ -388,22 +411,9 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         lines.clear(); pending.setLength(0); lastPartial = ""; cards.clear(); selectedKey = null
         nextQueries = emptyList(); calls = 0; lastSentLen = 0; lastCallAt = 0; inFlight = false
-        agendaPanel = Panel(this, "안건")
-        logPanel = Panel(this, "실시간 대화")
-        cardsPanel = Panel(this, "추천 자료")
-        detailPanel = Panel(this, "선택한 내용")
-        logText = tv("", 14f, C.TEXT)
-        logPanel.content.addView(logText)
-        recView = tv("● REC 00:00", 15f, C.REC, true)
-        levelBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
-        footer = tv("", 12f, C.DIM)
-        endBtn = tv("■ 회의 종료 (길게 누르기)", 14f, android.graphics.Color.WHITE, true).apply {
-            background = box(C.REC, 8); setPadding(dp(12), dp(8), dp(12), dp(8))
-            setOnClickListener { toast("실수 방지를 위해 길게 눌러 주세요") }
-            setOnLongClickListener { endMeeting(); true }
-        }
+        buildMeetingViews()
         layoutMeeting()
-        renderAgenda(); renderCards(); renderDetail(); renderLog()
+        renderAll()
 
         meetingStart = System.currentTimeMillis()
         recognizer = LiveRecognizer(this, null,
@@ -425,43 +435,84 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         }
     }
 
+    private var cardTab = 0   // 0 추천 자료, 1 용어
+    private lateinit var statChips: LinearLayout
+
+    /** 회의 화면 부품을 지금 색으로 만든다 (처음, 그리고 다크 모드가 바뀔 때). */
+    private fun buildMeetingViews() {
+        agendaPanel = Panel(this, "안건")
+        logPanel = Panel(this, "실시간 대화")
+        cardsPanel = Panel(this, "추천 자료")
+        detailPanel = Panel(this, "선택한 내용")
+        logText = tv("", 14f, C.TEXT)
+        logPanel.content.addView(logText)
+        logPanel.right.addView(chip("● 듣는 중", "ok"))
+        recView = chip("● REC 00:00:00", "rec")
+        levelBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = android.content.res.ColorStateList.valueOf(C.OK)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(C.SUNK)
+        }
+        footer = tv("", 11f, C.DIM).apply { maxLines = 1; setPadding(dp(6), 0, dp(6), 0) }
+        statChips = hbox()
+        endBtn = btn("■ 회의 종료", danger = true) { confirmEnd() }.apply { textSize = 13f; setPadding(dp(16), 0, dp(16), 0) }
+    }
+
+    private fun renderAll() { renderAgenda(); renderCards(); renderDetail(); renderLog(); renderFooter() }
+
+    /** 회의 종료: 확인창으로 한 번 더 묻는다. */
+    private fun confirmEnd() {
+        android.app.AlertDialog.Builder(this, dialogTheme())
+            .setTitle("회의를 끝낼까요?")
+            .setMessage(if (isNew) "받아 적기를 멈추고, 대화에서 회의 정보를 정리해요." else "받아 적기를 멈추고 회의록을 만들어요.")
+            .setNegativeButton("계속하기", null)
+            .setPositiveButton("회의 종료") { _, _ -> if (inMeeting) endMeeting() }
+            .show()
+    }
+
     private fun layoutMeeting() {
-        listOf(agendaPanel.root, logPanel.root, cardsPanel.root, detailPanel.root, recView, levelBar, footer, endBtn).forEach { it.detach() }
+        listOf(agendaPanel.root, logPanel.root, cardsPanel.root, detailPanel.root, recView, levelBar, footer, endBtn, statChips).forEach { it.detach() }
         val w = resources.configuration.screenWidthDp
-        val root = vbox(8).apply { setBackgroundColor(C.BG) }
-        // 위쪽 막대: REC · 소리 · 회의 이름 · 프로젝트 · 종료
-        val top = hbox()
+        val root = vbox(12).apply { setBackgroundColor(C.BG) }
+        // 위쪽 막대 카드: REC · 소리 · 회의 이름 · 프로젝트 · 숫자 칩 · 종료
+        val top = hbox().apply { background = box(C.PANEL, 16, 1); setPadding(dp(14), 0, dp(10), 0) }
         top.addView(recView)
-        top.addView(levelBar, lp(dp(70), dp(10)).apply { leftMargin = dp(10); rightMargin = dp(10) })
+        top.addView(levelBar, lp(dp(64), dp(8)).apply { leftMargin = dp(10); rightMargin = dp(10) })
         if (w >= 480) top.addView(tv(if (isNew) "신규 회의" else meetingName, 15f, C.TEXT, true).apply { maxLines = 1 }, lp(WRAP, WRAP).apply { rightMargin = dp(8) })
-        val badge = if (isNew) "정보는 끝날 때 입력" else "📁 " + (if (scope.isEmpty()) "전체" else scope.substringAfterLast('/'))
-        top.addView(tv(badge, 13f, if (isNew) C.WARN else C.OK).apply { maxLines = 1 }, lp(0, WRAP, 1f))
-        if (w >= 480) top.addView(endBtn)
-        root.addView(top, lp(MATCH, dp(44)))
+        val badge = if (isNew) chip("정보는 끝날 때 입력", "warn") else chip("📁 " + (if (scope.isEmpty()) "전체" else scope.substringAfterLast('/')), "ok")
+        top.addView(badge)
+        top.addView(View(this), lp(0, 1, 1f))
+        if (w >= 600) top.addView(statChips, lp(WRAP, WRAP).apply { rightMargin = dp(8) })
+        if (w >= 480) top.addView(endBtn, lp(WRAP, dp(38)))
+        root.addView(top, lp(MATCH, dp(56)))
         val body: LinearLayout
         if (w >= 480) {
-            // 펼친 화면(가로·세로 모두): 2×2 — 좌:우 1:2, 상:하 1:1
+            // 펼친 화면(가로·세로 모두): 2×2 — 좌:우 1:2, 상:하 1:1, 카드 사이 12dp
             body = hbox().apply { gravity = Gravity.TOP }
             val left = vbox(); val right = vbox()
-            left.addView(agendaPanel.root, lp(MATCH, 0, 1f).apply { bottomMargin = dp(6) })
+            left.addView(agendaPanel.root, lp(MATCH, 0, 1f).apply { bottomMargin = dp(12) })
             left.addView(logPanel.root, lp(MATCH, 0, 1f))
-            right.addView(cardsPanel.root, lp(MATCH, 0, 1f).apply { bottomMargin = dp(6) })
+            right.addView(cardsPanel.root, lp(MATCH, 0, 1f).apply { bottomMargin = dp(12) })
             right.addView(detailPanel.root, lp(MATCH, 0, 1f))
-            body.addView(left, lp(0, MATCH, 1f).apply { rightMargin = dp(6) })
+            body.addView(left, lp(0, MATCH, 1f).apply { rightMargin = dp(12) })
             body.addView(right, lp(0, MATCH, 2f))
         } else { // 커버 화면: 추천 + 선택한 내용
             body = vbox()
-            body.addView(cardsPanel.root, lp(MATCH, 0, 40f).apply { bottomMargin = dp(6) })
+            body.addView(cardsPanel.root, lp(MATCH, 0, 40f).apply { bottomMargin = dp(12) })
             body.addView(detailPanel.root, lp(MATCH, 0, 60f))
         }
-        root.addView(body, lp(MATCH, 0, 1f))
-        root.addView(footer, lp(MATCH, WRAP).apply { topMargin = dp(4) })
-        if (w < 480) root.addView(endBtn, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        root.addView(body, lp(MATCH, 0, 1f).apply { topMargin = dp(12) })
+        root.addView(footer, lp(MATCH, WRAP).apply { topMargin = dp(6) })
+        if (w < 480) root.addView(endBtn, lp(MATCH, dp(48)).apply { topMargin = dp(8) })
         setContentView(root)
     }
 
     private fun renderFooter() {
-        footer.text = "$statusText   |   분석 ${calls}회${if (inFlight) " · 분석 중…" else ""}"
+        footer.text = statusText + if (inFlight) "  · 분석 중…" else ""
+        statChips.removeAllViews()
+        listOf("문장 ${lines.size}", "자료 ${cards.size}", "분석 ${calls}회").forEach {
+            statChips.addView(chip(it), lp(WRAP, WRAP).apply { leftMargin = dp(6) })
+        }
     }
 
     // ---------- 받아 적기 ----------
@@ -477,7 +528,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         val text = if (t.isNotBlank()) t else (pending.toString() + lastPartial).trim()
         if (text.isNotEmpty()) lines.add(Line(ms, text, t.isBlank()))
         pending.setLength(0); lastPartial = ""
-        renderLog()
+        renderLog(); renderFooter()
     }
 
     private fun liveText(): String = (lines.joinToString(" ") { it.text } + " " + pending + lastPartial).trim()
@@ -499,82 +550,81 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
     private fun renderAgenda() {
         val holder = agendaPanel.content; holder.removeAllViews()
         val left = agenda.count { it.state != 2 }
-        agendaPanel.header.text = if (agenda.isEmpty()) "안건" else "안건 · 잔여 $left/${agenda.size}"
+        agendaPanel.right.removeAllViews()
+        if (agenda.isNotEmpty()) agendaPanel.right.addView(chip("잔여 $left/${agenda.size}"))
         if (agenda.isEmpty()) holder.addView(tv(if (isNew) "신규 회의 — 다룬 안건은 끝날 때 대화에서 정리해요" else "등록된 안건 없음", 13f, C.DIM))
         agenda.forEachIndexed { i, a ->
-            val row = hbox().apply { setPadding(dp(6), dp(6), dp(6), dp(6)) }
-            val mark = when (a.state) { 2 -> "☑"; 1 -> "▶"; else -> "☐" }
-            val t = tv("$mark ${i + 1}. ${a.title}", 14f, when (a.state) { 2 -> C.DIM; 1 -> C.TEXT; else -> C.SUB }, a.state == 1)
+            val row = hbox().apply { background = rowBg(a.state == 1); setPadding(dp(10), dp(9), dp(10), dp(9)) }
+            row.addView(num(if (a.state == 2) "✓" else "${i + 1}", a.state == 1))
+            val t = tv(a.title, 14f, when (a.state) { 2 -> C.DIM; 1 -> C.TEXT; else -> C.TEXT }, a.state == 1)
             if (a.state == 2) t.paintFlags = t.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
-            if (a.state == 1) row.background = box(C.ACCENT_BG, 6)
             row.addView(t, lp(0, WRAP, 1f))
             if (a.suggested && a.state != 2) {
-                row.addView(tv("완료?", 12f, C.WARN, true).apply {
-                    background = box(C.PANEL, 6, 1, C.WARN); setPadding(dp(6), dp(2), dp(6), dp(2))
-                    setOnClickListener { a.state = 2; a.suggested = false; renderAgenda() }
-                })
+                row.addView(chip("완료?", "warn").apply { setOnClickListener { a.state = 2; a.suggested = false; renderAgenda() } })
             }
             row.setOnClickListener { a.state = (a.state + 1) % 3; a.suggested = false; renderAgenda() }
-            holder.addView(row)
+            holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         }
     }
 
-    // ---------- 추천 카드 ----------
+    // ---------- 추천 자료 / 용어 (탭) ----------
     private fun renderCards() {
         val holder = cardsPanel.content; holder.removeAllViews()
-        cardsPanel.header.text = "추천 자료" + (if (scope.isNotEmpty()) " · ${scope.substringAfterLast('/')} 우선" else "")
-        if (cards.isEmpty() && terms.isEmpty()) holder.addView(tv(if (index == null) "색인이 없어 자료 추천은 쉬어요 (용어 영어 검색만 보여 드려요)" else "대화가 쌓이면 관련 자료를 찾아 보여 드립니다.", 13f, C.DIM))
+        cardsPanel.setTitleView(tabs(listOf("추천 자료 ${cards.size}", "용어 ${terms.size}"), cardTab) { cardTab = it; renderCards() }.let { t ->
+            hbox().apply { addView(t) }
+        })
+        cardsPanel.right.removeAllViews()
+        cardsPanel.right.addView(tv(if (scope.isNotEmpty()) "${scope.substringAfterLast('/')} 안에서만" else "볼트 전체", 12f, C.SUB))
+        if (cardTab == 1) { renderTerms(holder); return }
+        if (cards.isEmpty()) holder.addView(tv(if (index == null) "색인이 없어 자료 추천은 쉬어요 (용어 탭은 동작해요)" else "대화가 쌓이면 관련 자료를 찾아 보여 드려요.", 13f, C.DIM))
         val sel = selectedKey ?: cards.firstOrNull()?.key
         cards.take(6).forEachIndexed { i, c ->
-            val row = hbox().apply {
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                background = box(if (c.key == sel) C.ACCENT_BG else C.PANEL, 6, if (i == 0) 2 else 0, C.ACCENT)
-            }
-            row.addView(tv("${i + 1}", 16f, if (i == 0) C.ACCENT else C.SUB, true), lp(dp(24), WRAP))
-            row.addView(tv("[${c.badge}]", 13f, C.WARN, true), lp(WRAP, WRAP).apply { rightMargin = dp(6) })
-            row.addView(tv(c.title, 15f, C.TEXT, c.key == sel).apply { maxLines = 2 }, lp(0, WRAP, 1f))
+            val on = c.key == sel
+            val row = hbox().apply { background = rowBg(on); setPadding(dp(10), dp(9), dp(10), dp(9)) }
+            row.addView(num("${i + 1}", on))
+            row.addView(chip(c.badge, if (on) "acc" else ""), lp(WRAP, WRAP).apply { rightMargin = dp(8) })
+            row.addView(tv(c.title, 15f, C.TEXT, on).apply { maxLines = 2 }, lp(0, WRAP, 1f))
             row.setOnClickListener { selectedKey = c.key; renderCards(); renderDetail() }
-            holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(4) })
+            holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         }
-        // 특별한 용어·개념 → 영어 검색 추천 (누르면 구글 영어 검색)
-        terms.take(4).forEach { t ->
-            val row = hbox().apply { setPadding(dp(8), dp(8), dp(8), dp(8)); background = box(C.BG, 6, 1, C.WARN) }
-            row.addView(tv("[용어]", 13f, C.WARN, true), lp(WRAP, WRAP).apply { rightMargin = dp(6) })
+    }
+
+    /** 특별한 용어·개념 → 누르면 구글 영어 검색. */
+    private fun renderTerms(holder: LinearLayout) {
+        if (terms.isEmpty()) holder.addView(tv("대화에 전문용어·개념이 나오면 영어 검색어를 추천해요.", 13f, C.DIM))
+        terms.forEach { t ->
+            val row = hbox().apply { background = rowBg(); setPadding(dp(12), dp(10), dp(12), dp(10)) }
             val col = vbox()
-            col.addView(tv("${t.term}  →  “${t.query}”", 14f, C.TEXT, true).apply { maxLines = 2 })
-            if (t.why.isNotBlank()) col.addView(tv(t.why, 12f, C.SUB).apply { maxLines = 1 })
+            col.addView(tv(t.term, 15f, C.TEXT, true))
+            col.addView(tv("“${t.query}”", 13f, C.ACCTX))
+            if (t.why.isNotBlank()) col.addView(tv(t.why, 12f, C.SUB).apply { maxLines = 2 })
             row.addView(col, lp(0, WRAP, 1f))
-            row.addView(tv("영어 검색 ↗", 13f, C.ACCENT, true))
+            row.addView(chip("영어 검색 ↗", "acc"))
             row.setOnClickListener {
                 val url = "https://www.google.com/search?hl=en&q=" + URLEncoder.encode(t.query, "UTF-8")
                 try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) { toast("브라우저를 열지 못했어요") }
             }
-            holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(4) })
+            holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         }
     }
 
     private fun renderDetail() {
         val holder = detailPanel.content; holder.removeAllViews()
+        detailPanel.right.removeAllViews()
         val c = cards.firstOrNull { it.key == (selectedKey ?: cards.firstOrNull()?.key) }
         if (c == null) { holder.addView(tv("추천 자료를 누르면 여기에 합의·근거·예외가 나와요.", 13f, C.DIM)); return }
         c.opened = true
+        detailPanel.right.addView(chip(c.badge, "acc"))
         holder.addView(tv(c.title, 18f, C.TEXT, true))
-        holder.addView(tv("${c.noteTitle}  ·  ${c.path}", 12f, C.DIM).apply { setPadding(0, dp(4), 0, dp(10)) })
-        fun section(h: String, items: List<String>, color: Int) {
-            if (items.isEmpty()) return
-            holder.addView(tv(h, 13f, C.SUB, true).apply { setPadding(0, dp(8), 0, dp(2)) })
-            items.forEach { holder.addView(tv("• $it", 16f, color)) }
-        }
-        section("합의 · 핵심", c.points, C.TEXT)
-        if (c.quote.isNotBlank()) {
-            holder.addView(tv("근거 발췌", 13f, C.SUB, true).apply { setPadding(0, dp(10), 0, dp(2)) })
-            holder.addView(tv("“${c.quote}”", 15f, C.SUB).apply { background = box(C.BG, 6); setPadding(dp(10), dp(8), dp(10), dp(8)) })
-        }
-        section("예외 · 예상 쟁점", c.issues, C.WARN)
+        holder.addView(tv("${c.noteTitle}  ·  ${c.path}", 12f, C.SUB).apply { setPadding(0, dp(4), 0, dp(8)) })
+        fun add(v: View) = holder.addView(v, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
+        if (c.points.isNotEmpty()) add(kv("합의 · 핵심", tv(c.points.joinToString("\n") { "• $it" }, 15f, C.TEXT)))
+        if (c.quote.isNotBlank()) add(kv("근거 발췌", tv("“${c.quote}”", 14f, C.SUB)))
+        if (c.issues.isNotEmpty()) add(kv("예외 · 쟁점", tv(c.issues.joinToString("\n") { "• $it" }, 15f, C.WARN), C.WARN))
         val chunk = index?.chunks?.getOrNull(c.chunkId)
         if (chunk != null) {
-            val more = tv("원문 조각 보기 ▾", 13f, C.ACCENT).apply { setPadding(0, dp(12), 0, dp(4)) }
-            val raw = tv(chunk.text, 14f, C.SUB).apply { visibility = View.GONE }
+            val raw = tv(chunk.text, 14f, C.SUB).apply { visibility = View.GONE; background = box(C.SUNK, 10); setPadding(dp(12), dp(10), dp(12), dp(10)) }
+            val more = tv("원문 조각 보기 ▾", 13f, C.ACCTX, true).apply { setPadding(dp(4), dp(8), 0, dp(6)) }
             more.setOnClickListener { raw.visibility = if (raw.visibility == View.GONE) View.VISIBLE else View.GONE }
             holder.addView(more); holder.addView(raw)
         }
@@ -715,7 +765,7 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
         val endAt = meetingStart + (lines.lastOrNull()?.ms ?: 0L)
         val mins = ((System.currentTimeMillis() - meetingStart) / 60000).coerceAtLeast(1)
         val left = vbox(0)
-        left.addView(tv("회의 종료 · 신규 회의", 13f, C.WARN, true))
+        left.addView(chip("신규 회의 · 종료", "warn"), lp(WRAP, WRAP))
         left.addView(tv("이 회의의 정보를 확인해 주세요", 19f, C.TEXT, true).apply { setPadding(0, dp(6), 0, dp(10)) })
         left.addView(tv("${dayFmt.format(Date(meetingStart))} ${hm.format(Date(meetingStart))} ~ ${hm.format(Date(maxOf(endAt, System.currentTimeMillis())))} (${mins}분)", 14f, C.SUB))
         left.addView(tv("받아 적은 문장 ${lines.size}개 · 열어 본 자료 ${cards.count { it.opened }}건", 14f, C.SUB).apply { setPadding(0, dp(4), 0, 0) })
@@ -727,12 +777,12 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
         val saveStatus = tv("", 13f, C.SUB).apply { setPadding(0, dp(8), 0, 0) }
         left.addView(saveStatus)
 
-        val right = vbox(14).apply { background = box(C.PANEL, 10) }
+        val right = vbox()
         val status = tv("", 13f, C.WARN)
         right.addView(status)
         val form = vbox()
         right.addView(ScrollView(this).apply { addView(form) }, lp(MATCH, 0, 1f))
-        fun label(s: String) = form.addView(tv(s, 13f, C.SUB, true), lp(MATCH, WRAP).apply { topMargin = dp(12) })
+        fun label(s: String) = form.addView(tv(s, 12f, C.SUB, true), lp(MATCH, WRAP).apply { topMargin = dp(14); bottomMargin = dp(4) })
         label("회의 이름")
         val nameIn = input("예: EAMS_성능테스트_긴급협의")
         form.addView(nameIn)

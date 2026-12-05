@@ -1,6 +1,7 @@
 package kr.moduit.meetingapp
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -14,19 +15,37 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** 검은 화면용 색과 화면 조각 만들기 도우미. */
+/** 색. 폰이 다크 모드면 어두운 색, 아니면 밝은 색 (EAMS 데모 라운드형 기준). */
 object C {
-    val BG = Color.parseColor("#0B0D10")
-    val PANEL = Color.parseColor("#15181D")
-    val LINE = Color.parseColor("#262B33")
-    val TEXT = Color.parseColor("#F2F4F7")
-    val SUB = Color.parseColor("#9AA3AF")
-    val DIM = Color.parseColor("#6B7280")
-    val ACCENT = Color.parseColor("#4C8DFF")
-    val ACCENT_BG = Color.parseColor("#14284D")
-    val REC = Color.parseColor("#FF4D4F")
-    val OK = Color.parseColor("#3DD68C")
-    val WARN = Color.parseColor("#F5A524")
+    var dark = true; private set
+    var BG = 0; var PANEL = 0; var LINE = 0; var ROW = 0; var SUNK = 0
+    var TEXT = 0; var SUB = 0; var DIM = 0
+    var ACCENT = 0; var ACCENT_BG = 0; var ACCTX = 0
+    var REC = 0; var OK = 0; var WARN = 0; var PILLON = 0; var PILLONTX = 0
+
+    private fun c(s: String) = Color.parseColor(s)
+
+    fun apply(ctx: Context) {
+        val mode = Prefs.get(ctx, "theme", "auto")
+        dark = when (mode) {
+            "dark" -> true
+            "light" -> false
+            else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        }
+        if (dark) {
+            BG = c("#0B0D10"); PANEL = c("#15181D"); LINE = c("#232831"); ROW = c("#1B1F25"); SUNK = c("#0F1216")
+            TEXT = c("#F2F4F7"); SUB = c("#9AA3AF"); DIM = c("#6B7280")
+            ACCENT = c("#4C8DFF"); ACCENT_BG = c("#14284D"); ACCTX = c("#8AB4FF")
+            REC = c("#FF4D4F"); OK = c("#3DD68C"); WARN = c("#F5A524"); PILLON = c("#F2F4F7"); PILLONTX = c("#0B0D10")
+        } else {
+            BG = c("#F3F5F8"); PANEL = c("#FFFFFF"); LINE = c("#E3E7ED"); ROW = c("#F6F8FB"); SUNK = c("#EDF0F4")
+            TEXT = c("#1A1F29"); SUB = c("#5B6573"); DIM = c("#8A93A0")
+            ACCENT = c("#1F4FA8"); ACCENT_BG = c("#E8EFFC"); ACCTX = c("#1F4FA8")
+            REC = c("#D9363E"); OK = c("#12855A"); WARN = c("#B76E00"); PILLON = c("#FFFFFF"); PILLONTX = c("#1A1F29")
+        }
+    }
+
+    fun alpha(color: Int, a: Int) = Color.argb(a, Color.red(color), Color.green(color), Color.blue(color))
 }
 
 fun Context.dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -43,12 +62,60 @@ fun Context.box(bg: Int = C.PANEL, radius: Int = 10, stroke: Int = 0, strokeColo
     if (stroke > 0) setStroke(dp(stroke), strokeColor)
 }
 
-fun Context.btn(text: String, primary: Boolean = false, onClick: () -> Unit): Button = Button(this).apply {
-    this.text = text; isAllCaps = false; textSize = 15f
-    setTextColor(if (primary) Color.WHITE else C.TEXT)
-    background = box(if (primary) C.ACCENT else C.PANEL, 8, if (primary) 0 else 1)
-    setPadding(dp(16), dp(8), dp(16), dp(8))
+/** 알약 단추. primary=파란 알약, danger=빨간 알약. */
+fun Context.btn(text: String, primary: Boolean = false, danger: Boolean = false, onClick: () -> Unit): Button = Button(this).apply {
+    this.text = text; isAllCaps = false; textSize = 15f; stateListAnimator = null
+    setTypeface(typeface, Typeface.BOLD)
+    val bg = when { danger -> C.REC; primary -> C.ACCENT; else -> C.PANEL }
+    setTextColor(if (primary || danger) Color.WHITE else C.TEXT)
+    background = box(bg, 28, if (primary || danger) 0 else 1)
+    setPadding(dp(18), dp(6), dp(18), dp(6))
     setOnClickListener { onClick() }
+}
+
+/** 작은 알약 칩. kind: "", "ok", "warn", "acc", "rec" */
+fun Context.chip(text: String, kind: String = ""): TextView = tv(text, 12f).apply {
+    val (fg, bg, st) = when (kind) {
+        "ok" -> Triple(C.OK, C.ROW, C.alpha(C.OK, 0x60))
+        "warn" -> Triple(C.WARN, C.ROW, C.alpha(C.WARN, 0x70))
+        "acc" -> Triple(C.ACCTX, C.ACCENT_BG, C.alpha(C.ACCENT, 0x70))
+        "rec" -> Triple(Color.WHITE, C.REC, C.REC)
+        else -> Triple(C.SUB, C.ROW, C.LINE)
+    }
+    setTextColor(fg); if (kind == "rec") setTypeface(typeface, Typeface.BOLD)
+    background = box(bg, 14, 1, st)
+    setPadding(dp(10), dp(3), dp(10), dp(3)); maxLines = 1
+}
+
+/** 둥근 행 (selected 면 강조색 테두리). */
+fun Context.rowBg(selected: Boolean = false) = if (selected) box(C.ACCENT_BG, 10, 2, C.ACCENT) else box(C.ROW, 10)
+
+/** 번호 동그라미. */
+fun Context.num(text: String, on: Boolean = false): TextView = tv(text, 12f, if (on) Color.WHITE else C.SUB, true).apply {
+    gravity = Gravity.CENTER
+    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (on) C.ACCENT else C.SUNK) }
+    layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { rightMargin = dp(10) }
+}
+
+/** 회색 트랙 + 흰 알약 탭. */
+fun Context.tabs(labels: List<String>, selected: Int, onPick: (Int) -> Unit): LinearLayout = hbox().apply {
+    background = box(C.SUNK, 18); setPadding(dp(3), dp(3), dp(3), dp(3))
+    labels.forEachIndexed { i, s ->
+        val on = i == selected
+        addView(tv(s, 13f, if (on) C.PILLONTX else C.SUB, on).apply {
+            setPadding(dp(14), dp(5), dp(14), dp(5))
+            if (on) background = box(C.PILLON, 16)
+            setOnClickListener { onPick(i) }
+        })
+    }
+}
+
+/** 둥근 속성 행: 왼쪽 이름, 오른쪽 값(View). */
+fun Context.kv(label: String, value: View, labelColor: Int = C.SUB): LinearLayout = hbox().apply {
+    gravity = Gravity.TOP
+    background = box(C.ROW, 10); setPadding(dp(12), dp(9), dp(12), dp(9))
+    addView(tv(label, 12f, labelColor, true).apply { setPadding(0, dp(2), 0, 0) }, LinearLayout.LayoutParams(dp(92), WRAP))
+    addView(value, LinearLayout.LayoutParams(0, WRAP, 1f))
 }
 
 fun Context.input(hint: String, multi: Boolean = false, value: String = "", secret: Boolean = false): EditText = EditText(this).apply {
@@ -71,16 +138,28 @@ fun Context.hbox(): LinearLayout = LinearLayout(this).apply {
     orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
 }
 
-/** 제목 + 스크롤 영역으로 된 패널. content 에 내용을 넣는다. */
-class Panel(ctx: Context, title: String) {
-    val root: LinearLayout = ctx.vbox(10).apply { background = ctx.box(C.PANEL, 10) }
-    val header: TextView = ctx.tv(title, 14f, C.SUB, true)
+/** 둥근 카드: 머리 줄(제목 + 오른쪽 칸) + 구분선 + 스크롤 본문. */
+class Panel(ctx: Context, title: String, scrollable: Boolean = true) {
+    val root: LinearLayout = ctx.vbox().apply { background = ctx.box(C.PANEL, 16, 1) ; clipToOutline = true }
+    val head: LinearLayout = ctx.hbox().apply { setPadding(ctx.dp(16), 0, ctx.dp(12), 0) }
+    val header: TextView = ctx.tv(title, 14f, C.TEXT, true)
+    val right: LinearLayout = ctx.hbox()
     val scroll = ScrollView(ctx)
-    val content: LinearLayout = ctx.vbox()
+    val content: LinearLayout = ctx.vbox(12)
     init {
-        root.addView(header)
-        scroll.addView(content)
-        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = ctx.dp(6) })
+        head.addView(header, LinearLayout.LayoutParams(0, WRAP, 1f))
+        head.addView(right)
+        root.addView(head, LinearLayout.LayoutParams(MATCH, ctx.dp(46)))
+        root.addView(View(ctx).apply { setBackgroundColor(C.LINE) }, LinearLayout.LayoutParams(MATCH, 1))
+        if (scrollable) {
+            scroll.addView(content)
+            root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        } else root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
+    }
+    /** 머리 줄 제목 자리에 다른 View(예: 탭)를 넣는다. */
+    fun setTitleView(v: View) {
+        head.removeViewAt(0)
+        head.addView(v, 0, LinearLayout.LayoutParams(0, WRAP, 1f))
     }
 }
 
