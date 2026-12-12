@@ -15,7 +15,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** 색. 폰이 다크 모드면 어두운 색, 아니면 밝은 색 (EAMS 데모 라운드형 기준). */
+/** 색: HUBIT 웹(styles.css 2027 시안)과 같은 값. 기본은 밝게 (HUBIT 과 같음). */
 object C {
     var dark = true; private set
     var BG = 0; var PANEL = 0; var LINE = 0; var ROW = 0; var SUNK = 0
@@ -26,22 +26,22 @@ object C {
     private fun c(s: String) = Color.parseColor(s)
 
     fun apply(ctx: Context) {
-        val mode = Prefs.get(ctx, "theme", "auto")
+        val mode = Prefs.get(ctx, "theme", "light")
         dark = when (mode) {
             "dark" -> true
             "light" -> false
             else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         }
         if (dark) {
-            BG = c("#0B0D10"); PANEL = c("#15181D"); LINE = c("#232831"); ROW = c("#1B1F25"); SUNK = c("#0F1216")
-            TEXT = c("#F2F4F7"); SUB = c("#9AA3AF"); DIM = c("#6B7280")
-            ACCENT = c("#4C8DFF"); ACCENT_BG = c("#14284D"); ACCTX = c("#8AB4FF")
-            REC = c("#FF4D4F"); OK = c("#3DD68C"); WARN = c("#F5A524"); PILLON = c("#F2F4F7"); PILLONTX = c("#0B0D10")
+            BG = c("#0F1218"); PANEL = c("#181C24"); LINE = c("#30343E"); ROW = c("#1B2029"); SUNK = c("#232833")
+            TEXT = c("#E6E8EC"); SUB = c("#9AA1AD"); DIM = c("#6B7280")
+            ACCENT = c("#6F95FF"); ACCENT_BG = c("#1D2846"); ACCTX = c("#88A7FF")
+            REC = c("#FF7D6B"); OK = c("#57C27A"); WARN = c("#FFCD4A"); PILLON = c("#6F95FF"); PILLONTX = c("#0D1220")
         } else {
-            BG = c("#F3F5F8"); PANEL = c("#FFFFFF"); LINE = c("#E3E7ED"); ROW = c("#F6F8FB"); SUNK = c("#EDF0F4")
-            TEXT = c("#1A1F29"); SUB = c("#5B6573"); DIM = c("#8A93A0")
-            ACCENT = c("#1F4FA8"); ACCENT_BG = c("#E8EFFC"); ACCTX = c("#1F4FA8")
-            REC = c("#D9363E"); OK = c("#12855A"); WARN = c("#B76E00"); PILLON = c("#FFFFFF"); PILLONTX = c("#1A1F29")
+            BG = c("#F2F5FF"); PANEL = c("#FFFFFF"); LINE = c("#E4E8F0"); ROW = c("#F6F8FD"); SUNK = c("#F1F4FB")
+            TEXT = c("#1A2233"); SUB = c("#667085"); DIM = c("#98A2B3")
+            ACCENT = c("#2B5FD9"); ACCENT_BG = c("#E6EDFF"); ACCTX = c("#2B5FD9")
+            REC = c("#FF6B57"); OK = c("#1F7A3D"); WARN = c("#B54708"); PILLON = c("#2B5FD9"); PILLONTX = c("#FFFFFF")
         }
     }
 
@@ -53,8 +53,8 @@ fun Context.dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 fun Context.tv(text: String, size: Float = 15f, color: Int = C.TEXT, bold: Boolean = false): TextView =
     TextView(this).apply {
         this.text = text; textSize = size; setTextColor(color)
-        if (bold) setTypeface(typeface, Typeface.BOLD)
-        setLineSpacing(0f, 1.15f)
+        if (bold) setTypeface(Typeface.create("sans-serif", Typeface.BOLD)); letterSpacing = if (size >= 18f) -0.02f else 0f
+        setLineSpacing(0f, 1.2f)
     }
 
 fun Context.box(bg: Int = C.PANEL, radius: Int = 10, stroke: Int = 0, strokeColor: Int = C.LINE) = GradientDrawable().apply {
@@ -65,10 +65,11 @@ fun Context.box(bg: Int = C.PANEL, radius: Int = 10, stroke: Int = 0, strokeColo
 /** 알약 단추. primary=파란 알약, danger=빨간 알약. */
 fun Context.btn(text: String, primary: Boolean = false, danger: Boolean = false, onClick: () -> Unit): Button = Button(this).apply {
     this.text = text; isAllCaps = false; textSize = 15f; stateListAnimator = null
-    setTypeface(typeface, Typeface.BOLD)
-    val bg = when { danger -> C.REC; primary -> C.ACCENT; else -> C.PANEL }
+    setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+    val bg = when { danger -> C.REC; primary -> C.ACCENT; else -> C.SUNK }
     setTextColor(if (primary || danger) Color.WHITE else C.TEXT)
-    background = box(bg, 28, if (primary || danger) 0 else 1)
+    background = box(bg, 28, 0)
+    minHeight = dp(48); minimumHeight = dp(48)
     setPadding(dp(18), dp(6), dp(18), dp(6))
     setOnClickListener { onClick() }
 }
@@ -80,6 +81,7 @@ fun Context.chip(text: String, kind: String = ""): TextView = tv(text, 12f).appl
         "warn" -> Triple(C.WARN, C.ROW, C.alpha(C.WARN, 0x70))
         "acc" -> Triple(C.ACCTX, C.ACCENT_BG, C.alpha(C.ACCENT, 0x70))
         "rec" -> Triple(Color.WHITE, C.REC, C.REC)
+        "yel" -> Triple(Color.parseColor("#2A2000"), Color.parseColor("#FFC531"), Color.parseColor("#FFC531"))
         else -> Triple(C.SUB, C.ROW, C.LINE)
     }
     setTextColor(fg); if (kind == "rec") setTypeface(typeface, Typeface.BOLD)
@@ -88,7 +90,7 @@ fun Context.chip(text: String, kind: String = ""): TextView = tv(text, 12f).appl
 }
 
 /** 둥근 행 (selected 면 강조색 테두리). */
-fun Context.rowBg(selected: Boolean = false) = if (selected) box(C.ACCENT_BG, 10, 2, C.ACCENT) else box(C.ROW, 10)
+fun Context.rowBg(selected: Boolean = false) = if (selected) box(C.ACCENT_BG, 16, 2, C.ACCENT) else box(C.ROW, 16)
 
 /** 번호 동그라미. */
 fun Context.num(text: String, on: Boolean = false): TextView = tv(text, 12f, if (on) Color.WHITE else C.SUB, true).apply {
@@ -120,8 +122,8 @@ fun Context.kv(label: String, value: View, labelColor: Int = C.SUB): LinearLayou
 
 fun Context.input(hint: String, multi: Boolean = false, value: String = "", secret: Boolean = false): EditText = EditText(this).apply {
     this.hint = hint; setText(value); setTextColor(C.TEXT); setHintTextColor(C.DIM); textSize = 15f
-    background = box(C.PANEL, 8, 1)
-    setPadding(dp(12), dp(10), dp(12), dp(10))
+    background = box(C.SUNK, 14, 0)
+    setPadding(dp(14), dp(12), dp(14), dp(12))
     inputType = when {
         secret -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         multi -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -140,7 +142,7 @@ fun Context.hbox(): LinearLayout = LinearLayout(this).apply {
 
 /** 둥근 카드: 머리 줄(제목 + 오른쪽 칸) + 구분선 + 스크롤 본문. */
 class Panel(ctx: Context, title: String, scrollable: Boolean = true) {
-    val root: LinearLayout = ctx.vbox().apply { background = ctx.box(C.PANEL, 16, 1) ; clipToOutline = true }
+    val root: LinearLayout = ctx.vbox().apply { background = ctx.box(C.PANEL, 24, 1) ; clipToOutline = true }
     val head: LinearLayout = ctx.hbox().apply { setPadding(ctx.dp(16), 0, ctx.dp(12), 0) }
     val header: TextView = ctx.tv(title, 14f, C.TEXT, true)
     val right: LinearLayout = ctx.hbox()

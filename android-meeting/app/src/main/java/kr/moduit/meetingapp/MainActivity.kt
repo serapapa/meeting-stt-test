@@ -94,7 +94,7 @@ class MainActivity : Activity() {
         C.apply(this)
         setTheme(if (C.dark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
         applyBars()
-        val need = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CALENDAR, Manifest.permission.POST_NOTIFICATIONS)
+        val need = listOf(Manifest.permission.POST_NOTIFICATIONS)
             .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 2)
         // 자동으로 보냈을 때 그 회의를 보고 있으면 바로 HUBIT 회의록 작성 화면으로
@@ -222,6 +222,8 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && wantRecord) { wantRecord = false; startNewMeeting(); return }
+        if (requestCode == 1 && wantRecord) { wantRecord = false; toast("마이크 권한이 있어야 녹음할 수 있어요") }
         if (screen == "home") showHome(currentId, detailTab)
     }
 
@@ -383,20 +385,20 @@ class MainActivity : Activity() {
 
     private fun showCalendar() { currentId = null; screen = "home"; setContentView(split(calendarPane())) }
 
-    private fun statusChip(m: Meeting): TextView = when (m.status) {
-        "converting" -> chip("텍스트 전환 중 ${m.progress}%", "acc")
+    private fun statusChip(m: Meeting): TextView = if (m.status != "converting" && Hubit.sentUrl(this, m.id).isNotEmpty()) chip("HUBIT으로 보냄", "ok") else when (m.status) {
+        "converting" -> chip("텍스트로 바꾸는 중 ${m.progress}%", "acc")
         "writing" -> chip("회의록 정리 중 ${m.progress}%", "acc")
         "draft" -> chip("초안 — 다듬는 중", "warn")
         "final" -> chip("워드 완성", "ok")
-        "mapping" -> if (m.questions.any { !it.answered } || (m.utts != null && m.utts!!.any { m.names[it.spk].isNullOrBlank() })) chip("화자 확인 필요", "warn") else chip("초안 작성 전", "warn")
+        "mapping" -> chip("HUBIT으로 보내기 전", "yel")
         else -> chip("받아 적기 끝")
     }
 
     private fun listPane(): View {
-        val p = Panel(this, "회의 목록")
+        val p = Panel(this, "폰 녹음")
         val all = MeetingStore.all(this)
         p.right.addView(chip("${all.size}"))
-        p.right.addView(tv("  ⚙", 18f, C.SUB).apply { setOnClickListener { showSettings() } })
+        p.right.addView(tv("  ⚙", 20f, C.SUB).apply { setPadding(dp(8), dp(8), dp(4), dp(8)); setOnClickListener { showSettings() } })
         val h = p.content
         // 오늘 일정 줄: 지금 이후 첫 일정 → 누르면 회의 준비
         val next = todayEvents?.firstOrNull { !it.allDay && it.end > System.currentTimeMillis() }
@@ -408,7 +410,7 @@ class MainActivity : Activity() {
             row.setOnClickListener { showSetup(next) }
             h.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
         }
-        if (all.isEmpty()) h.addView(tv("아직 회의가 없어요. 아래 [● 새 회의]로 시작하세요.", 13f, C.DIM))
+        if (all.isEmpty()) h.addView(tv("아직 녹음이 없어요. 아래 [● 녹음 시작]을 누르세요.\n끝나면 텍스트로 바꿔 HUBIT 회의록 작성으로 넘어가요.", 13f, C.DIM))
         all.forEach { m ->
             val on = m.id == currentId
             val row = vbox().apply { background = rowBg(on); setPadding(dp(12), dp(10), dp(12), dp(10)) }
@@ -419,12 +421,12 @@ class MainActivity : Activity() {
             row.addView(tv(m.name, 15f, C.TEXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(0, dp(3), 0, dp(5)) })
             val chips = hbox()
             chips.addView(statusChip(m))
-            if (m.scope.isNotEmpty()) chips.addView(chip("📁 " + m.scope.substringAfterLast('/')), lp(WRAP, WRAP).apply { leftMargin = dp(6) })
+
             row.addView(chips)
             row.setOnClickListener { showHome(m.id, if (m.status in listOf("draft", "final", "writing")) 1 else 0) }
             row.setOnLongClickListener {
                 android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("이 회의를 목록에서 지울까요?")
-                    .setMessage("${m.name}\n폰 안의 기록만 지워요. 볼트에 저장한 파일은 그대로예요. 지우면 되돌릴 수 없어요.")
+                    .setMessage("${m.name}\n폰 안의 기록만 지워요. HUBIT으로 보낸 내용은 그대로예요. 지우면 되돌릴 수 없어요.")
                     .setNegativeButton("취소", null)
                     .setPositiveButton("지우기") { _, _ -> MeetingStore.delete(this, m.id); if (currentId == m.id) currentId = null; showHome(currentId, detailTab) }.show()
                 true
@@ -432,8 +434,15 @@ class MainActivity : Activity() {
             h.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         }
         val wrap = vbox()
+        // 맨 위: HUBIT 으로 돌아가기 (앱의 첫 화면은 HUBIT)
+        val back = hbox().apply { setPadding(dp(4), 0, 0, dp(10)) }
+        back.addView(tv("‹ HUBIT", 16f, C.ACCTX, true).apply { setPadding(0, dp(6), dp(12), dp(6)); setOnClickListener { HubitLauncher.open(this@MainActivity, null); finish() } })
+        back.addView(View(this), lp(0, 1, 1f))
+        if (todayEvents != null || checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED)
+            back.addView(tv("일정에서 고르기", 13f, C.SUB, true).apply { setPadding(dp(10), dp(6), dp(4), dp(6)); setOnClickListener { showCalendar() } })
+        wrap.addView(back)
         wrap.addView(p.root, lp(MATCH, 0, 1f))
-        wrap.addView(btn("● 새 회의", primary = true) { showCalendar() }, lp(MATCH, dp(52)).apply { topMargin = dp(10) })
+        wrap.addView(btn("● 녹음 시작", primary = true) { startNewMeeting() }, lp(MATCH, dp(56)).apply { topMargin = dp(12) })
         indexStatus = tv(indexLabel(), 11f, C.DIM).apply { setPadding(dp(6), dp(6), 0, 0); maxLines = 1 }
         wrap.addView(indexStatus)
         return wrap
@@ -462,24 +471,29 @@ class MainActivity : Activity() {
         h1.addView(statusChip(m))
         pane.addView(h1)
         val h2 = hbox()
-        h2.addView(tabs(listOf("대화", "회의록", "추천 자료 ${m.refs.size}"), detailTab) { detailTab = it; showHome(m.id, it) })
+        // HUBIT 과 연결되면 회의록은 HUBIT 에서 쓴다 → [대화 | 추천 자료] 만 (옛 회의록이 있으면 그대로 보여 준다)
+        val oldMinutes = !Hubit.ready(this) || m.minutes.isNotBlank()
+        if (!oldMinutes && detailTab == 1) detailTab = 2
+        val tabIds = if (oldMinutes) listOf(0, 1, 2) else listOf(0, 2)
+        val tabNames = tabIds.map { listOf("대화", "회의록", "추천 자료 ${m.refs.size}")[it] }
+        h2.addView(tabs(tabNames, tabIds.indexOf(detailTab).coerceAtLeast(0)) { detailTab = tabIds[it]; showHome(m.id, tabIds[it]) })
         h2.addView(View(this), lp(0, 1, 1f))
         if (wide()) h2.addView(tv("${MeetingStore.dateLabel(m.start)} · ${m.durationMin()}분" + (if (m.round.isNotEmpty()) " · ${m.round}" else "") +
-            (if (m.scope.isNotEmpty()) " · 📁 ${m.scope.substringAfterLast('/')}" else "") + " · API $" + "%.2f".format(Usage.meeting(this, m.id)), 12f, C.SUB))
+            (if (m.scope.isNotEmpty()) " · 📁 ${m.scope.substringAfterLast('/')}" else ""), 12f, C.SUB))
         pane.addView(h2, lp(MATCH, WRAP).apply { topMargin = dp(10) })
         pane.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(steps(m)) }, lp(MATCH, WRAP).apply { topMargin = dp(10) })
         if (m.note.isNotEmpty()) pane.addView(tv(m.note, 12f, C.WARN).apply { setPadding(dp(2), dp(6), 0, 0) })
         val body = vbox()
         pane.addView(body, lp(MATCH, 0, 1f).apply { topMargin = dp(10) })
         when (detailTab) { 0 -> talkTab(m, body); 1 -> minutesTab(m, body); else -> refsTab(m, body) }
-        if (detailTab < 2 && m.status in listOf("mapping", "draft", "final")) pane.addView(chatPanel(m), lp(MATCH, WRAP).apply { topMargin = dp(8) })
+        if (oldMinutes && detailTab < 2 && m.status in listOf("mapping", "draft", "final")) pane.addView(chatPanel(m), lp(MATCH, WRAP).apply { topMargin = dp(8) })
         return pane
     }
 
     private fun steps(m: Meeting): View {
-        val cur = when (m.status) { "recorded", "converting" -> 1; "mapping" -> 2; "writing" -> 3; "draft" -> 4; "final" -> 5; else -> 1 }
+        val cur = if (m.status == "converting" || m.status == "recorded") 1 else if (Hubit.sentUrl(this, m.id).isEmpty()) 2 else 3
         val row = hbox()
-        listOf("받아 적기", "화자별 텍스트", "화자 매핑 확인", "초안 작성", "다듬기", "워드").forEachIndexed { i, n ->
+        listOf("녹음", "텍스트로 바꾸기", "HUBIT으로 보내기", "HUBIT 회의록 작성").forEachIndexed { i, n ->
             val done = i < cur; val on = i == cur
             val r = hbox().apply { background = rowBg(on); setPadding(dp(8), dp(5), dp(12), dp(5)) }
             r.addView(num(if (done) "✓" else "${i + 1}", done || on))
@@ -512,13 +526,13 @@ class MainActivity : Activity() {
     // ----- 대화 탭: 화자별 텍스트 -----
     private fun talkTab(m: Meeting, body: LinearLayout) {
         if (m.status == "converting") {
-            progressBlock(body, "화자별 텍스트 전환", m, "다른 앱을 써도 되고, 끝나면 푸시로 알려 드려요")
-            body.addView(kv("지금 할 수 있는 것", tv("• [원문 공유] 화자 없이 받아 적은 그대로 바로 공유\n• 전환이 끝나면 화자별 대화가 여기에 나와요", 14f)), lp(MATCH, WRAP).apply { topMargin = dp(14) })
+            progressBlock(body, "텍스트로 바꾸는 중", m, "이 화면을 두면 끝나자마자 HUBIT 회의록 작성이 열려요")
+            body.addView(kv("다른 일 해도 돼요", tv("다른 앱을 써도 계속 바꿔요. 끝나면 알림이 오고, 알림을 누르면 HUBIT 회의록 작성으로 가요.", 14f)), lp(MATCH, WRAP).apply { topMargin = dp(14) })
             body.addView(View(this), lp(MATCH, 0, 1f))
             val row = hbox()
             row.addView(btn("원문 공유") { share(Processor.transcriptText(m), "${m.name} 실시간 기록") })
             row.addView(View(this), lp(0, 1, 1f))
-            row.addView(btn("회의록 작성 (전환 후)") {}.apply { isEnabled = false; alpha = 0.5f })
+            row.addView(btn("HUBIT으로 돌아가기", primary = true) { HubitLauncher.open(this, null); finish() })
             body.addView(row)
             return
         }
@@ -1140,7 +1154,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
     private fun readyToRecord(): Boolean {
         if (Hubit.aiKey(this).isEmpty()) toast("HUBIT과 연결 전이라 받아 적기만 해요 (HUBIT에서 '녹음 시작'을 누르면 연결돼요)")
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return false
+            wantRecord = true; requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return false
         }
         return true
     }
@@ -1153,6 +1167,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
     }
 
     private var setupMode = false
+    private var wantRecord = false   // 마이크 권한을 받으면 바로 녹음 시작
     private var resumed = false
     override fun onResume() { super.onResume(); resumed = true }
     override fun onPause() { resumed = false; super.onPause() }
@@ -1203,7 +1218,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         }, lp(WRAP, WRAP))
         root.addView(tv("화면 밝기", 14f, C.SUB, true), lp(MATCH, WRAP).apply { topMargin = dp(16); bottomMargin = dp(6) })
         val modes = listOf("auto", "dark", "light")
-        root.addView(tabs(listOf("폰 설정 따라", "항상 어둡게", "항상 밝게"), modes.indexOf(Prefs.get(this, "theme", "auto")).coerceAtLeast(0)) {
+        root.addView(tabs(listOf("폰 설정 따라", "항상 어둡게", "항상 밝게"), modes.indexOf(Prefs.get(this, "theme", "light")).coerceAtLeast(0)) {
             Prefs.set(this, "theme", modes[it]); C.apply(this); applyBars(); showSettings()
         }, lp(WRAP, WRAP))
         // 주소는 앱에 기본으로 들어 있다. 바꿀 때만 (고급)
@@ -1276,7 +1291,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         }
         footer = tv("", 11f, C.DIM).apply { maxLines = 1; setPadding(dp(6), 0, dp(6), 0) }
         statChips = hbox()
-        endBtn = btn("■ 회의 종료", danger = true) { confirmEnd() }.apply { textSize = 13f; setPadding(dp(16), 0, dp(16), 0) }
+        endBtn = btn("■ 녹음 끝내기", danger = true) { confirmEnd() }.apply { textSize = 14f; setPadding(dp(16), 0, dp(16), 0) }
     }
 
     private fun renderAll() { renderAgenda(); renderCards(); renderDetail(); renderLog(); renderFooter() }
@@ -1285,7 +1300,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
     private fun confirmEnd() {
         android.app.AlertDialog.Builder(this, dialogTheme())
             .setTitle("회의를 끝낼까요?")
-            .setMessage(if (isNew) "받아 적기를 멈추고, 대화에서 회의 정보를 정리해요." else "받아 적기를 멈추고 회의록을 만들어요.")
+            .setMessage(if (Hubit.ready(this)) "녹음을 멈추고 텍스트로 바꿔요. 끝나면 HUBIT 회의록 작성 화면으로 넘어가요." else "받아 적기를 멈춰요.")
             .setNegativeButton("계속하기", null)
             .setPositiveButton("회의 종료") { _, _ -> if (inMeeting) endMeeting() }
             .show()
@@ -1296,11 +1311,11 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         val w = resources.configuration.screenWidthDp
         val root = vbox(12).apply { setBackgroundColor(C.BG) }
         // 위쪽 막대 카드: REC · 소리 · 회의 이름 · 프로젝트 · 숫자 칩 · 종료
-        val top = hbox().apply { background = box(C.PANEL, 16, 1); setPadding(dp(14), 0, dp(10), 0) }
+        val top = hbox().apply { background = box(C.PANEL, 24, 1); setPadding(dp(14), 0, dp(10), 0) }
         top.addView(recView)
         top.addView(levelBar, lp(dp(64), dp(8)).apply { leftMargin = dp(10); rightMargin = dp(10) })
         if (w >= 480) top.addView(tv(if (isNew) "신규 회의" else meetingName, 15f, C.TEXT, true).apply { maxLines = 1 }, lp(WRAP, WRAP).apply { rightMargin = dp(8) })
-        val badge = if (isNew) chip("정보는 끝날 때 입력", "warn") else chip("📁 " + (if (scope.isEmpty()) "전체" else scope.substringAfterLast('/')), "ok")
+        val badge = if (isNew) chip(if (Hubit.ready(this)) "제목·참석자는 HUBIT에서" else "받아 적기만", "acc") else chip("📁 " + (if (scope.isEmpty()) "전체" else scope.substringAfterLast('/')), "ok")
         top.addView(badge)
         top.addView(View(this), lp(0, 1, 1f))
         if (w >= 600) top.addView(statChips, lp(WRAP, WRAP).apply { rightMargin = dp(8) })
@@ -1317,14 +1332,15 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
             right.addView(detailPanel.root, lp(MATCH, 0, 1f))
             body.addView(left, lp(0, MATCH, 1f).apply { rightMargin = dp(12) })
             body.addView(right, lp(0, MATCH, 2f))
-        } else { // 커버 화면: 추천 + 선택한 내용
+        } else { // 폰(좁은 화면): 지금 받아 적는 말 + 추천 자료 + 선택한 내용
             body = vbox()
-            body.addView(cardsPanel.root, lp(MATCH, 0, 40f).apply { bottomMargin = dp(12) })
-            body.addView(detailPanel.root, lp(MATCH, 0, 60f))
+            body.addView(logPanel.root, lp(MATCH, 0, 38f).apply { bottomMargin = dp(10) })
+            body.addView(cardsPanel.root, lp(MATCH, 0, 30f).apply { bottomMargin = dp(10) })
+            body.addView(detailPanel.root, lp(MATCH, 0, 32f))
         }
         root.addView(body, lp(MATCH, 0, 1f).apply { topMargin = dp(12) })
         root.addView(footer, lp(MATCH, WRAP).apply { topMargin = dp(6) })
-        if (w < 480) root.addView(endBtn, lp(MATCH, dp(48)).apply { topMargin = dp(8) })
+        if (w < 480) root.addView(endBtn, lp(MATCH, dp(56)).apply { topMargin = dp(8) })
         setContentView(root)
     }
 
