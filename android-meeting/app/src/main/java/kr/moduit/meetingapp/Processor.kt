@@ -53,12 +53,14 @@ object Processor {
                 m.utts = ArrayList(merge(Speakers.assign(m.lines, segs)))
                 m.progress = 82; changed(c, m)
                 mapNow(c, m)
+                Hubit.autoSend(c, m)   // 설정에서 켜 두면 HUBIT 으로 바로 보낸다
                 MinutesService.finish(c, "화자별 텍스트 완성", "${m.name} — 화자 매핑을 확인하고 회의록 초안을 만드세요", m.id, 0)
             } catch (e: Throwable) {
                 pcm.delete()
                 m.status = "mapping"; m.progress = 100; m.stage = ""
                 m.note = "화자 구분 실패: ${e.message?.take(300)} — 받아 적은 그대로 보여 드려요"
                 changed(c, m)
+                Hubit.autoSend(c, m)
                 MinutesService.finish(c, "텍스트 전환 끝 (화자 구분 실패)", "${m.name} — 받아 적은 그대로 회의록을 만들 수 있어요", m.id, 0)
             } finally { synchronized(running) { running.remove(m.id) } }
         }
@@ -79,7 +81,7 @@ object Processor {
         m.status = "converting"; m.progress = 85; changed(c, m)
         MinutesService.start(c, "${m.name} — 화자 매핑 추천 중")
         thread {
-            try { mapNow(c, m); MinutesService.finish(c, "화자 매핑 추천 완료", "${m.name} — 확인하고 회의록 초안을 만드세요", m.id, 0) }
+            try { mapNow(c, m); Hubit.autoSend(c, m); MinutesService.finish(c, "화자 매핑 추천 완료", "${m.name} — 확인하고 회의록 초안을 만드세요", m.id, 0) }
             catch (e: Throwable) { m.status = "mapping"; m.note = "매핑 추천 실패: ${e.message?.take(200)}"; changed(c, m); MinutesService.finish(c, "화자 매핑 실패", m.name, m.id, 0) }
             finally { synchronized(running) { running.remove(m.id) } }
         }

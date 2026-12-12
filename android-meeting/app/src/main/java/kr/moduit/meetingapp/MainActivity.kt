@@ -546,11 +546,32 @@ class MainActivity : Activity() {
         if (u != null) body.addView(tv("화자 이름을 누르면 그 화자 문장 전체에, 문장을 길게 누르면 그 문장만 바꿔요", 11f, C.DIM).apply { setPadding(0, dp(6), 0, 0) })
         val row = hbox().apply { setPadding(0, dp(8), 0, 0) }
         row.addView(btn("원문 공유") { share(Processor.transcriptText(m), "${m.name} 실시간 기록") })
+        row.addView(View(this), lp(dp(8), 1))
+        row.addView(hubitButton(m))
         row.addView(View(this), lp(0, 1, 1f))
         val writing = m.status == "writing"
         row.addView(btn(if (writing) "초안 쓰는 중…" else if (m.minutes.isBlank()) "매핑 확정 → 회의록 초안 작성" else "초안 다시 쓰기", primary = true) { startWrite(m) }
             .apply { isEnabled = !writing && (m.lines.isNotEmpty() || m.utts != null) })
         body.addView(row)
+    }
+
+    /** HUBIT 으로 보내기 (보낸 뒤에는 HUBIT 에서 열기, 길게 누르면 다시 보내기) */
+    private fun hubitButton(m: Meeting): android.widget.Button {
+        val sent = Hubit.sentUrl(this, m.id)
+        val b = btn(if (sent.isNotEmpty()) "HUBIT에서 열기 ↗" else "HUBIT으로 보내기") {}
+        fun open(u: String) = try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } catch (_: Exception) {}
+        fun send() {
+            if (!Hubit.ready(this)) { toast("설정에 HUBIT 주소와 연결 키를 넣어 주세요"); showSettings(); return }
+            b.isEnabled = false; b.text = "보내는 중…"
+            thread {
+                try { val u = Hubit.send(this, m); ui.post { toast("HUBIT으로 보냈어요"); b.isEnabled = true; b.text = "HUBIT에서 열기 ↗"; open(u) } }
+                catch (e: Exception) { ui.post { toast("못 보냈어요: ${e.message}"); b.isEnabled = true; b.text = "HUBIT으로 보내기" } }
+            }
+        }
+        b.setOnClickListener { val u = Hubit.sentUrl(this, m.id); if (u.isNotEmpty()) open(u) else send() }
+        b.setOnLongClickListener { if (Hubit.sentUrl(this, m.id).isNotEmpty()) { toast("HUBIT으로 다시 보내요"); send() }; true }
+        b.isEnabled = m.status != "converting" && (m.lines.isNotEmpty() || !m.utts.isNullOrEmpty())
+        return b
     }
 
     private fun startWrite(m: Meeting) {
@@ -673,6 +694,7 @@ class MainActivity : Activity() {
         row.addView(save); gap()
         row.addView(btn("회의록 공유") { share(m.minutes, "${m.name} 회의록") }); gap()
         row.addView(btn("원문 공유") { share(Processor.transcriptText(m), "${m.name} 실시간 기록") }); gap()
+        row.addView(hubitButton(m)); gap()
         row.addView(btn("초안 다시 쓰기") { startWrite(m) }); gap()
         row.addView(btn("다듬기 끝 → 워드 만들기", primary = true) { makeWord(m) })
         body.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) })
@@ -1170,6 +1192,14 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         val g = field("깃허브 토큰 (ryan-archive 읽기·쓰기)", Prefs.GH_TOKEN, "github_pat_…", true)
         val r = field("볼트 저장소", Prefs.GH_REPO, "serapapa/ryan-archive", false)
         if (r.text.isEmpty()) r.setText("serapapa/ryan-archive")
+        val hu = field("HUBIT 주소", Hubit.URL_KEY, "https://…:8443", false)
+        val hk = field("HUBIT 연결 키 (HUBIT 메뉴 → 폰 앱 연결)", Hubit.TOKEN_KEY, "hbt_…", true)
+        root.addView(tv("주소와 키를 한 칸에 같이 붙여 넣어도 알아서 나눠요.", 11f, C.DIM).apply { setPadding(0, dp(4), 0, 0) })
+        root.addView(tv("회의가 끝나고 화자 나누기가 끝나면", 14f, C.SUB, true), lp(MATCH, WRAP).apply { topMargin = dp(16); bottomMargin = dp(6) })
+        val autoModes = listOf("1", "0")
+        root.addView(tabs(listOf("HUBIT으로 자동 보내기", "직접 보낼게요"), autoModes.indexOf(Prefs.get(this, Hubit.AUTO_KEY, "1")).coerceAtLeast(0)) {
+            Prefs.set(this, Hubit.AUTO_KEY, autoModes[it])
+        }, lp(WRAP, WRAP))
         root.addView(tv("화면 밝기", 14f, C.SUB, true), lp(MATCH, WRAP).apply { topMargin = dp(16); bottomMargin = dp(6) })
         val modes = listOf("auto", "dark", "light")
         root.addView(tabs(listOf("폰 설정 따라", "항상 어둡게", "항상 밝게"), modes.indexOf(Prefs.get(this, "theme", "auto")).coerceAtLeast(0)) {
@@ -1180,6 +1210,9 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
             Prefs.set(this, Prefs.CLAUDE_KEY, k.text.toString().trim())
             Prefs.set(this, Prefs.GH_TOKEN, g.text.toString().trim())
             Prefs.set(this, Prefs.GH_REPO, r.text.toString().trim())
+            val pasted = Hubit.splitPaste(hu.text.toString() + " " + hk.text.toString())
+            Prefs.set(this, Hubit.URL_KEY, pasted?.first ?: hu.text.toString().trim())
+            Prefs.set(this, Hubit.TOKEN_KEY, pasted?.second ?: hk.text.toString().trim())
             toast("저장했습니다"); showHome(); autoIndex()
         })
         row.addView(View(this), lp(dp(8), 1))
