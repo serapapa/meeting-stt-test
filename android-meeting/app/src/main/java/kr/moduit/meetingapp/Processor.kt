@@ -93,7 +93,7 @@ object Processor {
      */
     private fun mapNow(c: Context, m: Meeting) {
         m.stage = "이전 회의록과 대조해 화자 추천 중"; m.progress = 88; changed(c, m)
-        val key = Prefs.get(c, Prefs.CLAUDE_KEY)
+        val key = Hubit.aiKey(c)
         val u = m.utts
         if (key.isEmpty() || u == null || u.isEmpty()) { m.status = "mapping"; m.progress = 100; m.stage = ""; changed(c, m); return }
         val all = u.mapIndexed { i, x -> "[$i] S${x.spk + 1} ${msLabel(x.ms)}: ${x.text}" }
@@ -131,7 +131,7 @@ object Processor {
 
     fun write(ctx: Context, m: Meeting) {
         val c = ctx.applicationContext
-        val key = Prefs.get(c, Prefs.CLAUDE_KEY)
+        val key = Hubit.aiKey(c)
         if (key.isEmpty()) { m.minutes = transcriptMd(m); m.status = "draft"; m.note = "Claude 키가 없어 실시간 기록만 넣었어요"; changed(c, m); return }
         synchronized(running) { running.add(m.id) }
         m.status = "writing"; m.progress = 0; m.stage = "EAMS 회의록 규칙으로 초안 쓰는 중"; m.minutes = ""

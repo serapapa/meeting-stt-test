@@ -22,6 +22,23 @@ object Hubit {
     const val TOKEN_KEY = "hubit_key"
     const val AUTO_KEY = "hubit_auto"
     private const val CH = "hubit_sent"
+    /** 클로드 호출에 쓰는 HUBIT 주소 (aiKey 를 부를 때 채움) */
+    @Volatile var base = ""
+
+    /** 클로드 호출용 키: HUBIT 과 연결돼 있으면 연결 키, 아니면 "" (자료 추천·화자 추천이 꺼짐) */
+    fun aiKey(c: Context): String { if (!ready(c)) return ""; base = url(c); return token(c) }
+
+    /** 연결 확인: "라이언 · 공간 이름" */
+    fun check(c: Context): String {
+        if (!ready(c)) throw IOException("HUBIT 주소와 연결 키가 없어요. HUBIT에서 '녹음 시작'을 누르면 연결돼요")
+        val conn = URL("${url(c)}/api/app/me").openConnection() as HttpURLConnection
+        conn.connectTimeout = 15000; conn.readTimeout = 20000; conn.instanceFollowRedirects = false
+        conn.setRequestProperty("Authorization", "Bearer ${token(c)}")
+        if (conn.responseCode == 401) throw IOException("연결 키가 꺼졌어요. HUBIT에서 '녹음 시작'을 다시 누르면 새로 연결돼요")
+        if (conn.responseCode !in 200..299) throw IOException("HUBIT 응답 ${conn.responseCode}")
+        val j = JSONObject(conn.inputStream.bufferedReader().readText())
+        return "${j.optString("user")} · ${j.optString("archive")}"
+    }
 
     fun url(c: Context) = Prefs.get(c, URL_KEY).trim().trimEnd('/').removeSuffix("/api/intake").trimEnd('/')
     fun token(c: Context) = Prefs.get(c, TOKEN_KEY).trim()
@@ -90,7 +107,7 @@ object Hubit {
         try {
             val nm = c.getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(NotificationChannel(CH, "HUBIT 보내기", NotificationManager.IMPORTANCE_DEFAULT))
-            val intent = if (link != null) Intent(Intent.ACTION_VIEW, Uri.parse(link))
+            val intent = if (link != null) Intent(c, HubitLauncher::class.java).setData(Uri.parse(link))
             else Intent(c, MainActivity::class.java).putExtra("meetingId", m.id).putExtra("tab", 0)
             val pi = PendingIntent.getActivity(c, (m.id % 100000).toInt() * 10 + 7, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             nm.notify((m.id % 100000).toInt() + 77, android.app.Notification.Builder(c, CH)

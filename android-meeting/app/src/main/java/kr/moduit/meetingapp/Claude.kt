@@ -12,13 +12,14 @@ class Claude(private val key: String, private val tag: String = "etc", private v
     var lastUsage: String = ""; private set
 
     private fun post(body: JSONObject, readTimeoutMs: Int): JSONObject {
-        val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+        // 클로드 키는 폰에 두지 않는다: HUBIT 서버가 연결 키를 확인하고 대신 부른다 (비용도 HUBIT 에 기록)
+        val c = URL("${Hubit.base}/api/app/claude").openConnection() as HttpURLConnection
         c.requestMethod = "POST"
         c.connectTimeout = 15000
         c.readTimeout = readTimeoutMs
         c.doOutput = true
-        c.setRequestProperty("x-api-key", key)
-        c.setRequestProperty("anthropic-version", "2023-06-01")
+        c.setRequestProperty("Authorization", "Bearer $key")
+        c.setRequestProperty("x-hubit-tag", tag)
         c.setRequestProperty("content-type", "application/json")
         c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         val ok = c.responseCode in 200..299
@@ -226,42 +227,9 @@ class Claude(private val key: String, private val tag: String = "etc", private v
     }
 
     /** 회의록 작성 — 글자가 나오는 대로 onText 로 넘긴다(진행 막대·미리 보기용). 다 쓴 마크다운을 돌려준다. */
+    /** 회의록 작성 (HUBIT 서버를 거치므로 한 번에 받아 화면에 넘긴다). */
     fun minutesStream(system: String, user: String, onText: (String) -> Unit): String {
-        val body = JSONObject()
-            .put("model", "claude-sonnet-5-5")
-            .put("max_tokens", 16000)
-            .put("stream", true)
-            .put("system", system)
-            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", user)))
-        val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
-        c.requestMethod = "POST"; c.connectTimeout = 15000; c.readTimeout = 120000; c.doOutput = true
-        c.setRequestProperty("x-api-key", key)
-        c.setRequestProperty("anthropic-version", "2023-06-01")
-        c.setRequestProperty("content-type", "application/json")
-        c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        if (c.responseCode !in 200..299) {
-            val s = c.errorStream?.bufferedReader()?.readText().orEmpty()
-            val msg = try { JSONObject(s).optJSONObject("error")?.optString("message") } catch (_: Exception) { null }
-            throw IOException("Claude 응답 ${c.responseCode}: ${msg ?: s.take(300)}")
-        }
-        val sb = StringBuilder()
-        var uIn = 0; var uCr = 0; var uCw = 0; var uOut = 0
-        c.inputStream.bufferedReader(Charsets.UTF_8).useLines { seq ->
-            for (line in seq) {
-                if (!line.startsWith("data:")) continue
-                val j = try { JSONObject(line.substring(5).trim()) } catch (_: Exception) { continue }
-                when (j.optString("type")) {
-                    "message_start" -> j.optJSONObject("message")?.optJSONObject("usage")?.let { u ->
-                        uIn = u.optInt("input_tokens"); uCr = u.optInt("cache_read_input_tokens"); uCw = u.optInt("cache_creation_input_tokens"); uOut = u.optInt("output_tokens") }
-                    "message_delta" -> j.optJSONObject("usage")?.let { u -> uOut = u.optInt("output_tokens", uOut) }
-                    "content_block_delta" -> j.optJSONObject("delta")?.takeIf { it.optString("type") == "text_delta" }?.let {
-                        sb.append(it.optString("text")); onText(sb.toString()) }
-                    "error" -> throw IOException("Claude 오류: ${j.optJSONObject("error")?.optString("message")}")
-                }
-            }
-        }
-        Usage.add("claude-sonnet-5-5", tag, meetingId, uIn, uCr, uCw, uOut)
-        return sb.toString().trim()
+        val md = minutes(system, user); onText(md); return md
     }
 
     /** 회의록 작성 (마크다운 반환). */

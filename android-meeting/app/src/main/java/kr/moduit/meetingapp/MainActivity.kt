@@ -152,6 +152,22 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (i.getBooleanExtra("setup", false)) {
+            i.removeExtra("setup"); setupMode = true; showSettings(); toast("HUBIT 주소를 넣고 저장해 주세요"); return
+        }
+        val d = i.data
+        if (i.action == Intent.ACTION_VIEW && d != null && d.scheme == "hubit") {
+            i.data = null
+            val url = d.getQueryParameter("url"); val key = d.getQueryParameter("key")
+            if (!url.isNullOrBlank() && url.startsWith("https://")) Prefs.set(this, Hubit.URL_KEY, url)
+            if (!key.isNullOrBlank()) { Prefs.set(this, Hubit.TOKEN_KEY, key); toast("HUBIT과 연결됐어요 · ${d.getQueryParameter("archive").orEmpty()}") }
+            when (d.host) {
+                "record" -> startNewMeeting()
+                "link" -> finish()                // 연결만 하고 HUBIT 으로 돌아감
+                else -> showHome(null, 0)         // recordings: 폰 녹음 목록
+            }
+            return
+        }
         val id = i.getLongExtra("meetingId", 0L)
         if (id > 0) { i.removeExtra("meetingId"); showHome(id, i.getIntExtra("tab", 0)) }
     }
@@ -546,26 +562,27 @@ class MainActivity : Activity() {
         if (u != null) body.addView(tv("화자 이름을 누르면 그 화자 문장 전체에, 문장을 길게 누르면 그 문장만 바꿔요", 11f, C.DIM).apply { setPadding(0, dp(6), 0, 0) })
         val row = hbox().apply { setPadding(0, dp(8), 0, 0) }
         row.addView(btn("원문 공유") { share(Processor.transcriptText(m), "${m.name} 실시간 기록") })
-        row.addView(View(this), lp(dp(8), 1))
-        row.addView(hubitButton(m))
         row.addView(View(this), lp(0, 1, 1f))
-        val writing = m.status == "writing"
-        row.addView(btn(if (writing) "초안 쓰는 중…" else if (m.minutes.isBlank()) "매핑 확정 → 회의록 초안 작성" else "초안 다시 쓰기", primary = true) { startWrite(m) }
-            .apply { isEnabled = !writing && (m.lines.isNotEmpty() || m.utts != null) })
+        row.addView(hubitButton(m))
         body.addView(row)
     }
 
     /** HUBIT 으로 보내기 (보낸 뒤에는 HUBIT 에서 열기, 길게 누르면 다시 보내기) */
     private fun hubitButton(m: Meeting): android.widget.Button {
         val sent = Hubit.sentUrl(this, m.id)
-        val b = btn(if (sent.isNotEmpty()) "HUBIT에서 열기 ↗" else "HUBIT으로 보내기") {}
-        fun open(u: String) = try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } catch (_: Exception) {}
+        val b = btn(if (sent.isNotEmpty()) "HUBIT에서 회의록 만들기 ↗" else "HUBIT으로 보내 회의록 만들기", primary = true) {}
+        fun open(u: String) = try { HubitLauncher.open(this, u) } catch (_: Exception) {}
         fun send() {
-            if (!Hubit.ready(this)) { toast("설정에 HUBIT 주소와 연결 키를 넣어 주세요"); showSettings(); return }
+            if (!Hubit.ready(this)) {
+                val u = Hubit.url(this)
+                if (u.startsWith("https://")) { toast("HUBIT에서 '이 공간과 연결하기'를 눌러 주세요"); open("$u/#/app-link") }
+                else { toast("설정에 HUBIT 주소를 넣어 주세요"); showSettings() }
+                return
+            }
             b.isEnabled = false; b.text = "보내는 중…"
             thread {
-                try { val u = Hubit.send(this, m); ui.post { toast("HUBIT으로 보냈어요"); b.isEnabled = true; b.text = "HUBIT에서 열기 ↗"; open(u) } }
-                catch (e: Exception) { ui.post { toast("못 보냈어요: ${e.message}"); b.isEnabled = true; b.text = "HUBIT으로 보내기" } }
+                try { val u = Hubit.send(this, m); ui.post { toast("HUBIT으로 보냈어요"); b.isEnabled = true; b.text = "HUBIT에서 회의록 만들기 ↗"; open(u) } }
+                catch (e: Exception) { ui.post { toast("못 보냈어요: ${e.message}"); b.isEnabled = true; b.text = "HUBIT으로 보내 회의록 만들기" } }
             }
         }
         b.setOnClickListener { val u = Hubit.sentUrl(this, m.id); if (u.isNotEmpty()) open(u) else send() }
@@ -652,9 +669,9 @@ class MainActivity : Activity() {
             return
         }
         if (m.minutes.isBlank()) {
-            body.addView(tv(if (m.status == "converting") "화자별 텍스트 전환이 끝나면 회의록을 만들 수 있어요." else "대화 탭에서 화자 매핑을 확인한 뒤 [매핑 확정 → 회의록 초안 작성]을 누르세요.", 14f, C.SUB))
+            body.addView(tv(if (m.status == "converting") "화자별 텍스트 전환이 끝나면 HUBIT으로 보내요." else "회의록은 HUBIT에서 만들어요. 화자 이름을 확인한 뒤 아래 버튼을 누르세요.", 14f, C.SUB))
             body.addView(View(this), lp(MATCH, 0, 1f))
-            body.addView(btn("회의록 초안 작성", primary = true) { startWrite(m) }.apply { isEnabled = m.status != "converting" && (m.lines.isNotEmpty() || m.utts != null) }, lp(WRAP, dp(48)))
+            body.addView(hubitButton(m), lp(WRAP, dp(48)))
             return
         }
         val head = hbox()
@@ -675,28 +692,10 @@ class MainActivity : Activity() {
         val status = tv("", 12f, C.SUB)
         val row = hbox().apply { setPadding(0, dp(10), 0, 0) }
         fun gap() = row.addView(View(this), lp(dp(8), 1))
-        val save = btn("볼트에 저장", primary = true) {}
-        save.setOnClickListener {
-            save.isEnabled = false; status.text = "볼트에 저장하는 중…"
-            MeetingStore.save(this, m)
-            thread {
-                try {
-                    val gh = GitHub(Prefs.get(this, Prefs.GH_TOKEN), Prefs.repo(this))
-                    val date = fmt.format(Date(m.start)); val ymd = date.replace("-", "")
-                    val safe = m.name.replace(Regex("[\\\\/:*?\"<>|]"), "").replace(' ', '_')
-                    val folder = index?.minutesFolder(m.scope) ?: "대화/회의"
-                    val p1 = gh.createFile("$folder/${ymd}_${safe}_회의록.md", m.minutes, "회의록: ${m.name} ($date) — 회의 비서 앱")
-                    val p2 = gh.createFile("대화/회의/${date}_${safe}_실시간기록.md", Processor.transcriptMd(m), "회의 실시간 기록: ${m.name} ($date)")
-                    ui.post { status.text = "저장했어요: $p1 · $p2"; save.isEnabled = true }
-                } catch (e: Exception) { ui.post { status.text = "저장 실패: ${e.message}"; save.isEnabled = true } }
-            }
-        }
-        row.addView(save); gap()
         row.addView(btn("회의록 공유") { share(m.minutes, "${m.name} 회의록") }); gap()
         row.addView(btn("원문 공유") { share(Processor.transcriptText(m), "${m.name} 실시간 기록") }); gap()
-        row.addView(hubitButton(m)); gap()
-        row.addView(btn("초안 다시 쓰기") { startWrite(m) }); gap()
-        row.addView(btn("다듬기 끝 → 워드 만들기", primary = true) { makeWord(m) })
+        row.addView(hubitButton(m))
+
         body.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) })
         body.addView(status)
     }
@@ -812,7 +811,7 @@ class MainActivity : Activity() {
     }
 
     private fun sendChat(m: Meeting, text: String) {
-        val key = Prefs.get(this, Prefs.CLAUDE_KEY)
+        val key = Hubit.aiKey(this)
         if (key.isEmpty()) { toast("설정에서 Claude 키를 넣어 주세요"); return }
         m.chat.add(Meeting.Chat("user", text)); m.chat.add(Meeting.Chat("assistant", "…생각하는 중"))
         MeetingStore.save(this, m); chatOpen = true; showHome(m.id, detailTab)
@@ -1093,7 +1092,7 @@ ${if (dlg.length > 60000) dlg.take(30000) + "\n…(중략)…\n" + dlg.takeLast(
             status.text = if (n > 0) "메모 머리말 ${n}칸은 그대로, 나머지는 메모에서 추정해 채웠어요." else note
         }
         val cached = Prefs.get(this, cacheKey)
-        val key = Prefs.get(this, Prefs.CLAUDE_KEY)
+        val key = Hubit.aiKey(this)
         when {
             labeled.name != null && labeled.project != null && labeled.agenda != null && labeled.people != null ->
                 { applyLabels(); status.text = "메모 머리말에서 모두 채웠어요." }
@@ -1141,7 +1140,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
     }
 
     private fun readyToRecord(): Boolean {
-        if (Prefs.get(this, Prefs.CLAUDE_KEY).isEmpty()) toast("Claude 키가 없어 받아 적기만 해요 (설정에서 넣으면 자료 추천이 켜져요)")
+        if (Hubit.aiKey(this).isEmpty()) toast("HUBIT과 연결 전이라 받아 적기만 해요 (HUBIT에서 '녹음 시작'을 누르면 연결돼요)")
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return false
         }
@@ -1154,6 +1153,8 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         meetingName = "신규회의"; scope = ""; participants = ""; meetingPlace = ""; agenda.clear()
         startMeeting()
     }
+
+    private var setupMode = false
 
     private fun showSettings() {
         screen = "settings"
@@ -1188,13 +1189,18 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
             val e = input(hint, value = Prefs.get(this, key), secret = secret)
             root.addView(e); return e
         }
-        val k = field("Claude API 키", Prefs.CLAUDE_KEY, "sk-ant-…", true)
-        val g = field("깃허브 토큰 (ryan-archive 읽기·쓰기)", Prefs.GH_TOKEN, "github_pat_…", true)
+        val g = field("(선택) 깃허브 토큰 — 회의 중 볼트 자료 추천용", Prefs.GH_TOKEN, "github_pat_…", true)
         val r = field("볼트 저장소", Prefs.GH_REPO, "serapapa/ryan-archive", false)
         if (r.text.isEmpty()) r.setText("serapapa/ryan-archive")
+        root.addView(tv("HUBIT 연결", 16f, C.TEXT, true), lp(MATCH, WRAP).apply { topMargin = dp(18) })
+        root.addView(tv("주소만 넣고 저장하면 HUBIT이 열려요. 연결 키는 HUBIT에서 '녹음 시작'을 누르면 자동으로 들어와요. 회의 중 자료 추천·화자 추천은 HUBIT의 클로드를 써요(폰에 클로드 키 필요 없음).", 12f, C.DIM))
         val hu = field("HUBIT 주소", Hubit.URL_KEY, "https://…:8443", false)
         val hk = field("HUBIT 연결 키 (HUBIT 메뉴 → 폰 앱 연결)", Hubit.TOKEN_KEY, "hbt_…", true)
-        root.addView(tv("주소와 키를 한 칸에 같이 붙여 넣어도 알아서 나눠요.", 11f, C.DIM).apply { setPadding(0, dp(4), 0, 0) })
+        val checkRow = hbox().apply { setPadding(0, dp(8), 0, 0) }
+        val checkMsg = tv("", 12f, C.SUB)
+        checkRow.addView(btn("연결 확인") { checkMsg.text = "확인 중…"; thread { val r = try { "연결됐어요: " + Hubit.check(this) } catch (e: Exception) { "안 돼요: ${e.message}" }; ui.post { checkMsg.text = r } } })
+        checkRow.addView(View(this), lp(dp(8), 1)); checkRow.addView(checkMsg, lp(0, WRAP, 1f))
+        root.addView(checkRow)
         root.addView(tv("회의가 끝나고 화자 나누기가 끝나면", 14f, C.SUB, true), lp(MATCH, WRAP).apply { topMargin = dp(16); bottomMargin = dp(6) })
         val autoModes = listOf("1", "0")
         root.addView(tabs(listOf("HUBIT으로 자동 보내기", "직접 보낼게요"), autoModes.indexOf(Prefs.get(this, Hubit.AUTO_KEY, "1")).coerceAtLeast(0)) {
@@ -1207,13 +1213,14 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         }, lp(WRAP, WRAP))
         val row = hbox()
         row.addView(btn("저장", primary = true) {
-            Prefs.set(this, Prefs.CLAUDE_KEY, k.text.toString().trim())
             Prefs.set(this, Prefs.GH_TOKEN, g.text.toString().trim())
             Prefs.set(this, Prefs.GH_REPO, r.text.toString().trim())
             val pasted = Hubit.splitPaste(hu.text.toString() + " " + hk.text.toString())
             Prefs.set(this, Hubit.URL_KEY, pasted?.first ?: hu.text.toString().trim())
             Prefs.set(this, Hubit.TOKEN_KEY, pasted?.second ?: hk.text.toString().trim())
-            toast("저장했습니다"); showHome(); autoIndex()
+            toast("저장했습니다")
+            if (setupMode && Hubit.url(this).startsWith("https://")) { setupMode = false; HubitLauncher.open(this, null); finish(); return@btn }
+            showHome(); autoIndex()
         })
         row.addView(View(this), lp(dp(8), 1))
         row.addView(btn("색인 다시 받기") { toast("새 색인을 받아요"); showHome(); autoIndex(force = true) })
@@ -1535,7 +1542,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         if (inFlight || now - lastCallAt < 12000) return
         val text = liveText()
         if (text.length - lastSentLen < 25) return
-        if (Prefs.get(this, Prefs.CLAUDE_KEY).isEmpty()) return
+        if (Hubit.aiKey(this).isEmpty()) return
         val idx = index
         inFlight = true; lastCallAt = now; lastSentLen = text.length
         renderFooter()
@@ -1546,7 +1553,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         val prevTopic = topic
         thread {
             try {
-                val cl = Claude(Prefs.get(this, Prefs.CLAUDE_KEY), "live")
+                val cl = Claude(Hubit.aiKey(this), "live")
                 // ① 맥락 읽기: 지금 쟁점 · 볼트 검색어 · 웹 검색 추천
                 val ctx = cl.readContext(systemPrompt(contextMode = true),
                     "[최근 웹 검색] $knownWeb\n\n[직전 쟁점] ${prevTopic.ifEmpty { "(없음)" }}\n\n[안건 상태]\n${agendaState.ifEmpty { "(없음)" }}\n\n" +
@@ -1727,7 +1734,7 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
         left.addView(View(this), lp(MATCH, 0, 1f))
         val makeBtn = btn("확인 — 화자별 텍스트 보기", primary = true) {}
         left.addView(makeBtn, lp(MATCH, dp(56)))
-        val rawBtn = btn("입력 없이 원문 기록만 저장") {}
+        val rawBtn = btn("입력 없이 HUBIT으로 바로 보내기") {}
         left.addView(rawBtn, lp(MATCH, dp(48)).apply { topMargin = dp(8) })
         left.addView(btn("원문 공유") { share(Processor.transcriptText(m), "실시간 기록 (${fmt.format(Date(meetingStart))})") }, lp(MATCH, dp(48)).apply { topMargin = dp(8) })
         val saveStatus = tv("", 13f, C.SUB).apply { setPadding(0, dp(8), 0, 0) }
@@ -1754,7 +1761,7 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
         val peopleIn = input("", multi = true)
         form.addView(peopleIn)
 
-        val key = Prefs.get(this, Prefs.CLAUDE_KEY)
+        val key = Hubit.aiKey(this)
         if (lines.isEmpty()) status.text = "받아 적은 내용이 없어요."
         else if (key.isEmpty()) status.text = "Claude 키가 없어 직접 입력해 주세요."
         else {
@@ -1798,15 +1805,10 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         makeBtn.setOnClickListener { takeForm(); showHome(m.id, 0) }
         rawBtn.setOnClickListener {
             if (lines.isEmpty()) { toast("받아 적은 내용이 없어요"); return@setOnClickListener }
-            takeForm(); rawBtn.isEnabled = false; saveStatus.text = "원문 기록 저장 중…"
-            val date = fmt.format(Date(meetingStart))
+            takeForm(); rawBtn.isEnabled = false; saveStatus.text = "HUBIT으로 보내는 중…"
             thread {
-                try {
-                    val gh = GitHub(Prefs.get(this, Prefs.GH_TOKEN), Prefs.repo(this))
-                    val safe = m.name.replace(Regex("[\\\\/:*?\"<>|]"), "").replace(' ', '_')
-                    val p = gh.createFile("대화/회의/${date}_${safe}_실시간기록.md", Processor.transcriptMd(m), "회의 실시간 기록: ${m.name} ($date)")
-                    ui.post { saveStatus.text = "저장했어요: $p" }
-                } catch (e: Exception) { ui.post { saveStatus.text = "저장 실패: ${e.message}"; rawBtn.isEnabled = true } }
+                try { val u = Hubit.send(this, m); ui.post { saveStatus.text = "보냈어요"; HubitLauncher.open(this, u) } }
+                catch (e: Exception) { ui.post { saveStatus.text = "못 보냈어요: ${e.message}"; rawBtn.isEnabled = true } }
             }
         }
         setContentView(twoColumns(left, right))
