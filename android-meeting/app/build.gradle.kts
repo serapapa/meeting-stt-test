@@ -15,6 +15,8 @@ android {
         targetSdk = 34
         versionCode = runNumber
         versionName = "0.1.$runNumber"
+        // HUBIT 주소는 저장소(공개)에 적지 않고, 빌드할 때 GitHub 변수 HUBIT_URL 에서 넣는다
+        buildConfigField("String", "HUBIT_URL", "\"${System.getenv("HUBIT_URL") ?: ""}\"")
     }
 
     signingConfigs {
@@ -39,6 +41,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    buildFeatures { buildConfig = true }
     androidResources { noCompress += listOf("onnx") }
     testOptions { unitTests.isIncludeAndroidResources = true; unitTests.isReturnDefaultValues = true }
 }

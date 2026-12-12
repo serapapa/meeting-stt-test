@@ -29,6 +29,8 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- 아이콘을 길게 누르면: 녹음 시작 · 폰 녹음 목록 -->
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
         <!-- 녹음 화면: HUBIT 의 '녹음 시작'(hubit://record) 으로 열림 -->
         <activity

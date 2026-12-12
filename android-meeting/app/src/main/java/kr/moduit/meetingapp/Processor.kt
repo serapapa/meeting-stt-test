@@ -52,8 +52,9 @@ object Processor {
                 if (segs.isEmpty()) throw IllegalStateException("나눌 목소리 구간이 없어요")
                 m.utts = ArrayList(merge(Speakers.assign(m.lines, segs)))
                 m.progress = 82; changed(c, m)
-                mapNow(c, m)
-                Hubit.autoSend(c, m)   // 설정에서 켜 두면 HUBIT 으로 바로 보낸다
+                // HUBIT 과 연결돼 있으면 화자 이름 추천은 HUBIT 회의록 작성 화면이 한다 → 바로 보낸다
+                if (Hubit.ready(c)) { m.status = "mapping"; m.progress = 100; m.stage = ""; changed(c, m) } else mapNow(c, m)
+                Hubit.autoSend(c, m)
                 MinutesService.finish(c, "화자별 텍스트 완성", "${m.name} — 화자 매핑을 확인하고 회의록 초안을 만드세요", m.id, 0)
             } catch (e: Throwable) {
                 pcm.delete()

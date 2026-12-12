@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sc_record">녹음 시작</string>
+    <string name="sc_record_long">HUBIT 녹음 시작</string>
+    <string name="sc_list">폰 녹음 목록</string>
+</resources>

@@ -40,7 +40,23 @@ object Hubit {
         return "${j.optString("user")} · ${j.optString("archive")}"
     }
 
-    fun url(c: Context) = Prefs.get(c, URL_KEY).trim().trimEnd('/').removeSuffix("/api/intake").trimEnd('/')
+    /** HUBIT 주소: 설정에서 바꾼 값, 없으면 앱에 기본으로 넣어 만든 주소 (빌드할 때 GitHub 변수 HUBIT_URL) */
+    fun url(c: Context) = Prefs.get(c, URL_KEY).trim().ifEmpty { BuildConfig.HUBIT_URL }.trimEnd('/').removeSuffix("/api/intake").trimEnd('/')
+    /** 자동으로 보낸 뒤 (회의 id, HUBIT 에서 열 주소) — 화면이 보고 있으면 바로 연다 */
+    @Volatile var onSent: ((Long, String) -> Unit)? = null
+
+    /** 회의 중 자료 추천 색인을 HUBIT 에서 받는다. 새로 받았으면 새 표시(etag), 그대로면 null */
+    fun downloadIndex(c: Context, dest: java.io.File, etag: String): String? {
+        if (!ready(c)) throw IOException("HUBIT과 연결 전이에요")
+        val conn = URL("${url(c)}/api/app/index").openConnection() as HttpURLConnection
+        conn.connectTimeout = 15000; conn.readTimeout = 120000; conn.instanceFollowRedirects = false
+        conn.setRequestProperty("Authorization", "Bearer ${token(c)}")
+        if (etag.isNotEmpty()) conn.setRequestProperty("If-None-Match", etag)
+        if (conn.responseCode == 304) return null
+        if (conn.responseCode !in 200..299) throw IOException("HUBIT 응답 ${conn.responseCode}")
+        conn.inputStream.use { inp -> dest.outputStream().use { inp.copyTo(it) } }
+        return conn.getHeaderField("ETag") ?: System.currentTimeMillis().toString()
+    }
     fun token(c: Context) = Prefs.get(c, TOKEN_KEY).trim()
     fun ready(c: Context) = url(c).startsWith("https://") && token(c).startsWith("hbt_")
     fun auto(c: Context) = Prefs.get(c, AUTO_KEY, "1") == "1"
@@ -81,7 +97,7 @@ object Hubit {
         if (!ok) {
             val msg = try { JSONObject(s).optString("error") } catch (_: Exception) { "" }
             throw IOException(when (conn.responseCode) {
-                401 -> "연결 키가 맞지 않아요. HUBIT '폰 앱 연결'에서 새 키를 받아 주세요"
+                401 -> { Prefs.set(c, TOKEN_KEY, ""); "연결이 끊겼어요. HUBIT에서 '녹음 시작'을 한 번 누르면 다시 연결돼요" }
                 429 -> "잠시 뒤 다시 보내 주세요 (요청이 잦아요)"
                 else -> "HUBIT 응답 ${conn.responseCode} ${msg.ifBlank { s.take(120) }}"
             })
@@ -98,6 +114,7 @@ object Hubit {
         try {
             val link = send(c, m)
             notify(c, m, "HUBIT으로 보냈어요", "${m.name} — 눌러서 HUBIT에서 회의록 만들기", link)
+            onSent?.invoke(m.id, link)
         } catch (e: Exception) {
             notify(c, m, "HUBIT으로 못 보냈어요", "${m.name} — ${e.message?.take(80)} (앱에서 다시 보내기)", null)
         }
