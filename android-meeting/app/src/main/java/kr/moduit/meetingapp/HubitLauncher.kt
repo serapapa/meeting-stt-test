@@ -29,7 +29,7 @@ class HubitLauncher : Activity() {
     /** 알림에서 온 HUBIT 주소(#/new-meeting/…)는 그 화면으로, 아니면 첫 화면. ?src=app 으로 앱 안임을 알린다. */
     private fun target(base: String, d: Uri?): Uri {
         val frag = d?.takeIf { it.toString().startsWith(base) }?.fragment
-        return Uri.parse("$base/?src=app" + if (frag.isNullOrEmpty()) "" else "#$frag")
+        return Uri.parse("$base/?src=app&cap=update" + if (frag.isNullOrEmpty()) "" else "#$frag")   // cap=update: hubit://update 를 아는 앱
     }
 
     override fun onNewIntent(intent: Intent) {
