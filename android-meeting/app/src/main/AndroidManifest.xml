@@ -18,6 +18,8 @@
         android:label="HUBIT"
         android:icon="@drawable/hubit_icon"
         android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:usesCleartextTraffic="false"
         android:largeHeap="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <!-- 앱 아이콘: HUBIT 화면 열기 -->

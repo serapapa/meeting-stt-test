@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 암호화 안 된 통신(http) 금지, 폰에 기본으로 든 인증서만 믿는다 (사용자가 추가한 인증서로 가로채기 방지) -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

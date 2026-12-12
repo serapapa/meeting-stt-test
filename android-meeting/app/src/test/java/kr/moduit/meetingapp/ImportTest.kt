@@ -15,8 +15,8 @@ class ImportTest {
         assertEquals(3, a.utts.size); assertEquals(1, a.utts[1].spk); assertEquals(73000L, a.utts[1].ms)
         val b = Import.parse("녹음 1\n발화자 1\n00:00\n안녕하세요\n발화자 2\n00:05\n네 반갑습니다")!!
         assertEquals(2, b.utts.size); assertEquals(5000L, b.utts[1].ms)
-        val c = Import.parse("회의\n유인우 00:00\n시작하죠\n최영민 00:10\n네")!!
-        assertEquals(2, c.speakers); assertEquals("최영민", Import.lastNames[1])
+        val c = Import.parse("회의\n이영희 00:00\n시작하죠\n홍길동 00:10\n네")!!
+        assertEquals(2, c.speakers); assertEquals("홍길동", Import.lastNames[1])
         val d = Import.parse("[발화자 1] 00:00 시작합니다\n[발화자 2] 00:04 네")!!
         assertEquals("시작합니다", d.utts[0].text)
     }
@@ -28,7 +28,7 @@ class ImportTest {
 
 class WordTest {
     @org.junit.Test fun buildsDocx() {
-        val md = "---\ntype: 회의록\n---\n\n# EAMS 기술협상 6차 회의록 — 시험\n\n> **회의일시** 2026-12-02(수) 10:00~11:30\n> **참석자** EAMS 현업 : 최영민 차장\n\n## M-EMS-0601 무엇을 정합니까?\n- [수행사 : 유인우 부장] 질문입니다.\n- **[EAMS 현업 : 최영민 차장] 결론입니다.**\n\n## 첨부 — 현업 후속 조치\n1. 자료 수령 필요\n\n## 첨부 — 수행사 후속 조치\n1. 송부 예정\n"
+        val md = "---\ntype: 회의록\n---\n\n# EAMS 기술협상 6차 회의록 — 시험\n\n> **회의일시** 2026-12-02(수) 10:00~11:30\n> **참석자** EAMS 현업 : 홍길동 차장\n\n## M-EMS-0601 무엇을 정합니까?\n- [수행사 : 이영희 부장] 질문입니다.\n- **[EAMS 현업 : 홍길동 차장] 결론입니다.**\n\n## 첨부 — 현업 후속 조치\n1. 자료 수령 필요\n\n## 첨부 — 수행사 후속 조치\n1. 송부 예정\n"
         val xml = Word.documentXml(md)
         org.junit.Assert.assertTrue(xml.contains("FF0000")); org.junit.Assert.assertTrue(xml.contains("<w:tbl>"))
         val f = Word.build(java.io.File(System.getProperty("java.io.tmpdir"), "wt"), "t.docx", md)

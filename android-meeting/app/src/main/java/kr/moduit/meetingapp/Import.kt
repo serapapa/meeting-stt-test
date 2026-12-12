@@ -5,7 +5,7 @@ package kr.moduit.meetingapp
  *   "발화자 1 00:12" / "화자 1 (00:00:12)" / "[참석자 1] 0:12" / "00:12 발화자 1" 다음 줄부터 발언
  *   "발화자 1 00:12 발언…" / "화자 1: 발언" 처럼 한 줄에 발언
  *   "발화자 1" 줄과 "00:12" 줄이 따로 오는 경우(워드 문서)
- *   이름을 바꿔 둔 경우 "유인우 00:12" (이름 20자 이내 + 시각)
+ *   이름을 바꿔 둔 경우 "홍길동 00:12" (이름 20자 이내 + 시각)
  */
 object Import {
     data class Parsed(val utts: List<Speakers.Utt>, val speakers: Int, val durationMs: Long, val title: String)

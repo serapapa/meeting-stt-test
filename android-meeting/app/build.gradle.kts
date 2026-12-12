@@ -15,7 +15,7 @@ android {
         targetSdk = 34
         versionCode = runNumber
         versionName = "0.1.$runNumber"
-        // HUBIT 주소는 저장소(공개)에 적지 않고, 빌드할 때 GitHub 변수 HUBIT_URL 에서 넣는다
+        // HUBIT 주소는 공개 저장소에 적지 않는다. 비공개 빌드 저장소가 빌드할 때만 넣는다 (공개 빌드는 빈 값 = 시험용)
         buildConfigField("String", "HUBIT_URL", "\"${System.getenv("HUBIT_URL") ?: ""}\"")
     }
 
@@ -26,13 +26,22 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        // 진짜 서명 키: 비공개 빌드 저장소의 비밀값으로만 들어온다 (공개 저장소엔 없음)
+        val ks = System.getenv("KEYSTORE_FILE")
+        if (!ks.isNullOrBlank()) create("release") {
+            storeFile = file(ks)
+            storeType = "PKCS12"
+            storePassword = System.getenv("KEYSTORE_PASS")
+            keyAlias = System.getenv("KEY_ALIAS") ?: "hubit"
+            keyPassword = System.getenv("KEYSTORE_PASS")
+        }
     }
 
     buildTypes {
         getByName("debug") { signingConfig = signingConfigs.getByName("shared") }
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("shared")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("shared")
         }
     }
 

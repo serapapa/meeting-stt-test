@@ -39,7 +39,7 @@ class MainActivity : Activity() {
     class AgendaItem(val title: String) { var state = 0; var suggested = false }   // 0 대기, 1 진행 중, 2 완료
     class Card(val key: String, var chunkId: Int, var badge: String, var title: String, var points: List<String>,
                var quote: String, var issues: List<String>, var score: Float, val path: String, val noteTitle: String,
-               var opened: Boolean = false)
+               var opened: Boolean = false, var text: String = "", var url: String = "")
     /** 받아 적은 한 덩어리. wt = 단어마다 화면에 처음 나타난 시각(회의 시작부터 ms). */
     class Line(val ms: Long, val text: String, val filled: Boolean, val wt: LongArray = LongArray(0))
 
@@ -107,8 +107,10 @@ class MainActivity : Activity() {
             }
         }
         showHome(null, 0)
-        if (indexFile.exists()) loadIndex { if (screen == "home") indexStatus?.text = indexLabel() }
-        autoIndex()
+        // 예전 방식에서 남은 것 치우기: 폰에 받아 둔 문서 색인, 평문으로 두던 키·주소·토큰
+        indexFile.delete()
+        listOf("hubit_key", "hubit_url", Prefs.GH_TOKEN, Prefs.CLAUDE_KEY, Prefs.INDEX_STAMP).forEach { Prefs.set(this, it, "") }
+        thread { MeetingStore.all(this).filter { Hubit.sentUrl(this, it.id).isNotEmpty() && (it.lines.isNotEmpty() || !it.utts.isNullOrEmpty()) && it.status != "converting" }.forEach { Hubit.clearBody(this, it) } }
         // 오늘 일정 미리 읽기 (목록 위 '오늘 일정' 줄)
         if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) thread {
             val ev = try { CalendarRepo.day(this, 0) } catch (_: Exception) { null }
@@ -155,17 +157,23 @@ class MainActivity : Activity() {
             return
         }
         if (i.getBooleanExtra("setup", false)) {
-            i.removeExtra("setup"); setupMode = true; showSettings(); toast("HUBIT 주소를 넣고 저장해 주세요"); return
+            i.removeExtra("setup"); showSettings(); toast("이 앱은 HUBIT 주소 없이 만들어졌어요 (시험용). HUBIT에서 받은 설치 파일을 써 주세요"); return
         }
         val d = i.data
         if (i.action == Intent.ACTION_VIEW && d != null && d.scheme == "hubit") {
             i.data = null
-            val url = d.getQueryParameter("url"); val key = d.getQueryParameter("key")
-            if (!url.isNullOrBlank() && url.startsWith("https://")) Prefs.set(this, Hubit.URL_KEY, url)
-            if (!key.isNullOrBlank()) { Prefs.set(this, Hubit.TOKEN_KEY, key); toast("HUBIT과 연결됐어요 · ${d.getQueryParameter("archive").orEmpty()}"); autoIndex(force = true) }
+            // 링크로는 주소·키를 받지 않는다. 녹음도 바로 켜지 않고 준비 화면에서 사람이 눌러야 시작한다
             when (d.host) {
-                "record" -> startNewMeeting()
-                "link" -> sendPendingOrBack()     // 연결만: 못 보낸 녹음이 있으면 보내고 HUBIT 으로
+                "record" -> showRecordReady()
+                "link" -> {   // HUBIT 승인 뒤 돌아옴: 내가 시작한 연결일 때만 일회용 코드를 키로 바꾼다
+                    val code = d.getQueryParameter("code").orEmpty(); val state = d.getQueryParameter("state").orEmpty()
+                    if (!Regex("[\\w-]{20,64}").matches(code)) { toast("연결 링크가 올바르지 않아요"); showHome(null, 0); return }
+                    toast("연결하는 중…")
+                    thread {
+                        try { val who = Hubit.finishPair(this, code, state); ui.post { toast("HUBIT과 연결됐어요 · $who"); sendPendingOrBack() } }
+                        catch (e: Exception) { ui.post { toast("연결하지 못했어요: ${e.message}"); showSettings() } }
+                    }
+                }
                 else -> showHome(null, 0)         // recordings: 폰 녹음 목록
             }
             return
@@ -258,33 +266,17 @@ class MainActivity : Activity() {
     // ---------- 색인 (앱을 열 때 자동 확인) ----------
     private var indexStatus: TextView? = null
 
-    private fun indexLabel(): String {
-        val idx = index ?: return if (indexFile.exists()) "색인 여는 중…" else "색인 없음 — HUBIT과 연결되면 자동으로 받아요"
-        return "HUBIT 문서 ${"%,d".format(idx.notes.size)}개 · 조각 ${"%,d".format(idx.chunks.size)}개 · ${idx.built.take(16).replace('T', ' ')} 기준"
-    }
+    private fun indexLabel(): String =
+        if (Hubit.ready(this)) "HUBIT 연결됨 · 회의 중 추천은 HUBIT 문서에서 찾아요" else "HUBIT 연결 전 · 설정(⚙)에서 '이 폰 연결'을 눌러 주세요"
 
-    private fun loadIndex(then: (() -> Unit)? = null) {
-        thread {
-            try {
-                val idx = VaultIndex.load(indexFile)
-                ui.post { index = idx; indexStatus?.text = indexLabel(); then?.invoke() }
-            } catch (e: Exception) { ui.post { indexStatus?.text = "색인 열기 실패: ${e.message}" } }
-        }
-    }
-
-    /** 새 색인이 있으면 조용히 받아서 바꾼다 (HUBIT 문서·지식에서, 바뀐 게 없으면 그대로). */
-    private fun autoIndex(force: Boolean = false) {
-        if (!Hubit.ready(this)) return
-        thread {
-            try {
-                val tmp = File(filesDir, "meeting-index.tmp")
-                val tag = Hubit.downloadIndex(this, tmp, if (force || !indexFile.exists()) "" else Prefs.get(this, Prefs.INDEX_STAMP))
-                if (tag == null) { ui.post { indexStatus?.text = indexLabel() }; return@thread }
-                indexFile.delete(); tmp.renameTo(indexFile)
-                Prefs.set(this, Prefs.INDEX_STAMP, tag)
-                loadIndex()
-            } catch (e: Exception) { ui.post { indexStatus?.text = indexLabel() + " (새 색인 확인 실패: ${e.message?.take(60)})" } }
-        }
+    /** 이 폰 연결: 확인 숫자를 보여 주고 HUBIT 승인 화면을 연다 */
+    private fun pair() {
+        if (!Hubit.url(this).startsWith("https://")) { toast("이 앱은 HUBIT 주소 없이 만들어졌어요 (시험용)"); return }
+        val p = Hubit.startPair(this)
+        android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("확인 숫자  ${p.digits.take(3)} ${p.digits.drop(3)}")
+            .setMessage("HUBIT 화면에 같은 숫자가 나오면 '이 폰 연결'을 눌러 주세요.\n숫자가 다르면 누르지 마세요.")
+            .setNegativeButton("취소", null)
+            .setPositiveButton("HUBIT 열기") { _, _ -> HubitLauncher.open(this, p.url) }.show()
     }
 
     private fun scopeList(): List<String> = listOf("전체") + (index?.scopes() ?: emptyList())
@@ -314,7 +306,6 @@ class MainActivity : Activity() {
         val t = text.lowercase()
         val list = index?.scopes() ?: return ""
         list.firstOrNull { t.contains(it.substringAfterLast('/').lowercase()) }?.let { return it }
-        if (t.contains("eams") || t.contains("이엠에스")) list.firstOrNull { it.endsWith("EA시스템") }?.let { return it }
         return ""
     }
 
@@ -599,7 +590,7 @@ class MainActivity : Activity() {
         }
         b.setOnClickListener { val u = Hubit.sentUrl(this, m.id); if (u.isNotEmpty()) open(u) else send() }
         b.setOnLongClickListener { if (Hubit.sentUrl(this, m.id).isNotEmpty()) { toast("HUBIT으로 다시 보내요"); send() }; true }
-        b.isEnabled = m.status != "converting" && (m.lines.isNotEmpty() || !m.utts.isNullOrEmpty())
+        b.isEnabled = sent.isNotEmpty() || (m.status != "converting" && (m.lines.isNotEmpty() || !m.utts.isNullOrEmpty()))
         return b
     }
 
@@ -829,7 +820,7 @@ class MainActivity : Activity() {
         MeetingStore.save(this, m); chatOpen = true; showHome(m.id, detailTab)
         val dlg = m.utts?.mapIndexed { i, x -> "[$i] S${x.spk + 1}(${m.label(x.spk)}) ${msLabel(x.ms)}: ${x.text}" }?.joinToString("\n") ?: Processor.dialogue(m)
         val sys = """
-너는 라이언(유인우, 수행사 KSA의 PM·기획PL)과 함께 회의록을 다듬는 보조다. 라이언과 대화하면서 회의록을 고치고, 발언별 화자를 추천한다.
+너는 사용자과 함께 회의록을 다듬는 보조다. 라이언과 대화하면서 회의록을 고치고, 발언별 화자를 추천한다.
 - 고칠 것은 edits(찾을 글 → 바꿀 글)로 제안만 한다. 라이언이 [적용]을 눌러야 반영된다. find 는 지금 회의록에 그대로 있는 글이어야 한다.
 - 라이언이 질문만 하면 고치지 말고 답만 한다(edits 빈 목록). 확인이 필요한 것은 먼저 묻는다.
 - 화자를 바꿀 발언은 speakers(발언 번호 i, 화자 번호 id)로 제안한다. 누가 한 말인지 확실하지 않으면 추측하지 말고 묻는다.
@@ -1080,7 +1071,7 @@ ${if (dlg.length > 60000) dlg.take(30000) + "\n…(중략)…\n" + dlg.takeLast(
         val agendaIn = input("예:\n인터페이스 대상 확정", multi = true).apply { minLines = 9 }
         form.addView(agendaIn)
         label("참석자 (한 줄에 한 명)")
-        val peopleIn = input("예:\n최영민 과장 현업", multi = true, value = ev.attendees.joinToString("\n"))
+        val peopleIn = input("예:\n홍길동 과장 고객사", multi = true, value = ev.attendees.joinToString("\n"))
         form.addView(peopleIn)
 
         // 메모를 Claude로 풀어 채운다 (같은 일정·같은 메모면 저장해 둔 결과 재사용)
@@ -1113,10 +1104,9 @@ ${if (dlg.length > 60000) dlg.take(30000) + "\n…(중략)…\n" + dlg.takeLast(
             else -> {
                 status.text = "캘린더 메모에서 채우는 중…"
                 val sys = """
-너는 라이언(유인우)의 회의 비서다. 구글 캘린더 일정의 제목·메모·참석자를 읽고 회의 준비 정보를 채운다.
+너는 사용자의 회의 비서다. 구글 캘린더 일정의 제목·메모·참석자를 읽고 회의 준비 정보를 채운다.
 - 메모에 없는 안건·참석자는 만들지 않는다. 메모가 비어 있으면 안건은 빈 목록.
 - scope는 아래 폴더 목록 중 하나를 그대로 고른다. 확실하지 않으면 빈 문자열.
-- EAMS·이엠에스·IBK 자산관리 = 모두잇/SI/EA시스템 관련.
 폴더 목록:
 ${(index?.scopes() ?: emptyList()).joinToString("\n")}
 """.trimIndent()
@@ -1152,7 +1142,7 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
     }
 
     private fun readyToRecord(): Boolean {
-        if (Hubit.aiKey(this).isEmpty()) toast("HUBIT과 연결 전이라 받아 적기만 해요 (HUBIT에서 '녹음 시작'을 누르면 연결돼요)")
+        if (!Hubit.ready(this)) toast("HUBIT과 연결 전이라 받아 적기만 해요 (설정에서 '이 폰 연결')")
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             wantRecord = true; requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return false
         }
@@ -1166,7 +1156,6 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         startMeeting()
     }
 
-    private var setupMode = false
     private var wantRecord = false   // 마이크 권한을 받으면 바로 녹음 시작
     private var resumed = false
     override fun onResume() { super.onResume(); resumed = true }
@@ -1188,29 +1177,25 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         val root = vbox(20).apply { setBackgroundColor(C.BG) }
         val scroll = ScrollView(this).apply { setBackgroundColor(C.BG); addView(root) }
         root.addView(tv("설정", 22f, C.TEXT, true))
-        // HUBIT 연결: 연결 키는 HUBIT 에서 '녹음 시작'을 누르면 자동으로 들어온다
-        val hb = vbox().apply { background = box(C.PANEL, 14, 1); setPadding(dp(14), dp(12), dp(14), dp(12)) }
+        val hb = vbox().apply { background = box(C.PANEL, 24, 1); setPadding(dp(16), dp(14), dp(16), dp(14)) }
         hb.addView(tv("HUBIT 연결", 15f, C.TEXT, true))
-        val state = tv(if (Hubit.ready(this)) "확인 중…" else "아직 연결 전이에요. HUBIT 메인에서 '녹음 시작'을 한 번 누르면 자동으로 연결돼요.", 13f, C.SUB).apply { setPadding(0, dp(6), 0, dp(6)) }
+        val ready = Hubit.ready(this)
+        val state = tv(if (ready) "확인 중…" else "아직 연결 전이에요. 아래 '이 폰 연결'을 누르고 HUBIT에서 승인하면 돼요.", 13f, C.SUB).apply { setPadding(0, dp(6), 0, dp(8)) }
         hb.addView(state)
-        if (Hubit.ready(this)) thread { val r = try { "연결됨 · " + Hubit.check(this) } catch (e: Exception) { "연결 안 됨 · ${e.message}" }; ui.post { state.text = r } }
+        if (ready) thread { val r = try { "연결됨 · " + Hubit.check(this) } catch (e: Exception) { "연결 안 됨 · ${e.message}" }; ui.post { state.text = r } }
         val hr = hbox()
-        hr.addView(btn("다시 연결") { val u = Hubit.url(this); if (u.startsWith("https://")) HubitLauncher.open(this, "$u/#/app-link") })
-        hr.addView(View(this), lp(dp(8), 1))
-        hr.addView(btn("HUBIT 열기") { HubitLauncher.open(this, null) })
+        hr.addView(btn(if (ready) "다시 연결" else "이 폰 연결", primary = !ready) { pair() })
+        if (ready) {
+            hr.addView(View(this), lp(dp(8), 1))
+            hr.addView(btn("이 폰에서 끊기") {
+                android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("이 폰의 HUBIT 연결을 끊을까요?")
+                    .setMessage("이 폰에 저장된 연결 키를 지워요. HUBIT '폰 앱 연결'에서도 끊을 수 있어요.")
+                    .setNegativeButton("취소", null).setPositiveButton("끊기") { _, _ -> Hubit.disconnect(this); showSettings() }.show()
+            })
+        }
         hb.addView(hr)
-        hb.addView(tv("회의 중 자료 추천·화자 이름 추천은 HUBIT의 클로드와 HUBIT 문서를 써요. 폰에는 클로드 키·깃허브 토큰이 필요 없어요. AI 비용은 HUBIT에 기록돼요.", 11f, C.DIM).apply { setPadding(0, dp(8), 0, 0) })
+        hb.addView(tv("연결 키는 이 폰의 열쇠 보관함으로 암호화해 둬요. 180일마다 다시 연결하고, 90일 안 쓰면 끊겨요. 녹음을 HUBIT으로 보내면 내용은 폰에서 지워요.", 11f, C.DIM).apply { setPadding(0, dp(8), 0, 0) })
         root.addView(hb, lp(MATCH, WRAP).apply { topMargin = dp(12) })
-        // 회의 중 자료 추천 색인 (HUBIT 문서)
-        val ib = vbox().apply { background = box(C.PANEL, 14, 1); setPadding(dp(14), dp(12), dp(14), dp(12)) }
-        ib.addView(tv("회의 중 자료 추천 색인", 15f, C.TEXT, true))
-        val idxTv = tv(indexLabel(), 13f, C.SUB).apply { setPadding(0, dp(6), 0, dp(6)) }
-        indexStatus = idxTv
-        ib.addView(idxTv)
-        ib.addView(btn("지금 다시 받기") { toast("HUBIT에서 새 색인을 받아요"); autoIndex(force = true) }, lp(WRAP, WRAP))
-        ib.addView(tv("앱을 열 때와 연결될 때 HUBIT에서 자동으로 받아요. 보통은 누를 필요 없어요.", 11f, C.DIM).apply { setPadding(0, dp(6), 0, 0) })
-        root.addView(ib, lp(MATCH, WRAP).apply { topMargin = dp(12) })
-        // 녹음 끝난 뒤
         root.addView(tv("녹음이 끝나고 화자 나누기가 끝나면", 14f, C.SUB, true), lp(MATCH, WRAP).apply { topMargin = dp(16); bottomMargin = dp(6) })
         val autoModes = listOf("1", "0")
         root.addView(tabs(listOf("HUBIT 회의록 작성으로 바로", "직접 보낼게요"), autoModes.indexOf(Prefs.get(this, Hubit.AUTO_KEY, "1")).coerceAtLeast(0)) {
@@ -1221,22 +1206,32 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         root.addView(tabs(listOf("폰 설정 따라", "항상 어둡게", "항상 밝게"), modes.indexOf(Prefs.get(this, "theme", "light")).coerceAtLeast(0)) {
             Prefs.set(this, "theme", modes[it]); C.apply(this); applyBars(); showSettings()
         }, lp(WRAP, WRAP))
-        // 주소는 앱에 기본으로 들어 있다. 바꿀 때만 (고급)
-        root.addView(tv("고급 — HUBIT 주소", 14f, C.SUB, true), lp(MATCH, WRAP).apply { topMargin = dp(20) })
-        val hu = input("https://…:8443", value = Hubit.url(this))
-        root.addView(hu)
+        root.addView(tv("HUBIT 주소: ${Hubit.url(this).ifEmpty { "(없음 — 시험용 빌드)" }}", 11f, C.DIM).apply { setPadding(0, dp(20), 0, 0) })
         val row = hbox()
-        row.addView(btn("저장", primary = true) {
-            val u = hu.text.toString().trim().trimEnd('/')
-            if (u.startsWith("https://") && u != Hubit.url(this)) { Prefs.set(this, Hubit.URL_KEY, u); Prefs.set(this, Hubit.TOKEN_KEY, "") }
-            toast("저장했습니다")
-            if (setupMode && Hubit.url(this).startsWith("https://")) { setupMode = false; HubitLauncher.open(this, null); finish(); return@btn }
-            showHome()
-        })
-        row.addView(View(this), lp(dp(8), 1))
         row.addView(btn("돌아가기") { showHome() })
-        root.addView(row, lp(MATCH, WRAP).apply { topMargin = dp(20) })
+        row.addView(View(this), lp(dp(8), 1))
+        row.addView(btn("HUBIT 열기") { HubitLauncher.open(this, null); finish() })
+        root.addView(row, lp(MATCH, WRAP).apply { topMargin = dp(16) })
         setContentView(scroll)
+    }
+
+    /** HUBIT '녹음 시작' → 여기. 마이크는 이 화면의 큰 버튼을 눌러야 켜진다 (다른 앱이 화면을 덮고 있으면 눌리지 않음) */
+    private fun showRecordReady() {
+        screen = "ready"
+        val root = vbox(24).apply { setBackgroundColor(C.BG); gravity = Gravity.CENTER_HORIZONTAL }
+        root.addView(View(this), lp(MATCH, 0, 1f))
+        root.addView(tv("회의 녹음", 26f, C.TEXT, true).apply { gravity = Gravity.CENTER })
+        root.addView(tv(if (Hubit.ready(this)) "끝나면 텍스트로 바꿔 HUBIT 회의록 작성으로 넘어가요." else "HUBIT과 연결 전이라 받아 적기만 해요.\n설정에서 '이 폰 연결'을 하면 자동으로 보내요.", 14f, C.SUB).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(28)) })
+        val go = btn("● 녹음 시작", danger = true) { startNewMeeting() }.apply { textSize = 20f; filterTouchesWhenObscured = true }
+        root.addView(go, lp(MATCH, dp(72)))
+        root.addView(View(this), lp(MATCH, 0, 1f))
+        val row = hbox()
+        row.addView(btn("취소") { HubitLauncher.open(this, null); finish() }, lp(0, WRAP, 1f))
+        row.addView(View(this), lp(dp(8), 1))
+        row.addView(btn("폰 녹음 목록") { showHome(null, 0) }, lp(0, WRAP, 1f))
+        if (!Hubit.ready(this)) { row.addView(View(this), lp(dp(8), 1)); row.addView(btn("이 폰 연결", primary = true) { pair() }, lp(0, WRAP, 1f)) }
+        root.addView(row, lp(MATCH, WRAP))
+        setContentView(root)
     }
 
     // ---------- 회의 화면 ----------
@@ -1527,17 +1522,19 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         if (c.points.isNotEmpty()) add(kv("합의 · 핵심", tv(c.points.joinToString("\n") { "• $it" }, 15f, C.TEXT)))
         if (c.quote.isNotBlank()) add(kv("근거 발췌", tv("“${c.quote}”", 14f, C.SUB)))
         if (c.issues.isNotEmpty()) add(kv("예외 · 쟁점", tv(c.issues.joinToString("\n") { "• $it" }, 15f, C.WARN), C.WARN))
-        val chunk = index?.chunks?.getOrNull(c.chunkId)
+        if (c.url.isNotEmpty()) holder.addView(tv("HUBIT에서 열기 ↗", 14f, C.ACCTX, true).apply {
+            setPadding(0, dp(2), 0, dp(8)); setOnClickListener { HubitLauncher.open(this@MainActivity, c.url) } })
+        val chunkText = c.text
         // 근거 조각에 구글 드라이브·문서 링크가 있으면 바로 열 수 있게
-        val links = chunk?.let { Regex("https://(?:drive|docs)\\.google\\.com/[^\\s)\\]>\"']+").findAll(it.text).map { m -> m.value }.distinct().take(3).toList() } ?: emptyList()
+        val links = Regex("https://(?:drive|docs)\\.google\\.com/[^\\s)\\]>\"']+").findAll(chunkText).map { m -> m.value }.distinct().take(3).toList()
         if (links.isNotEmpty()) {
             val col = vbox()
             links.forEach { u -> col.addView(tv("📄 드라이브 문서 열기 ↗", 14f, C.ACCTX, true).apply {
                 setPadding(0, dp(2), 0, dp(2)); setOnClickListener { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } catch (_: Exception) {} } }) }
             add(kv("드라이브", col))
         }
-        if (chunk != null) {
-            val raw = tv(chunk.text, 14f, C.SUB).apply { visibility = View.GONE; background = box(C.SUNK, 10); setPadding(dp(12), dp(10), dp(12), dp(10)) }
+        if (chunkText.isNotBlank()) {
+            val raw = tv(chunkText, 14f, C.SUB).apply { visibility = View.GONE; background = box(C.SUNK, 10); setPadding(dp(12), dp(10), dp(12), dp(10)) }
             val more = tv("원문 조각 보기 ▾", 13f, C.ACCTX, true).apply { setPadding(dp(4), dp(8), 0, dp(6)) }
             more.setOnClickListener { raw.visibility = if (raw.visibility == View.GONE) View.VISIBLE else View.GONE }
             holder.addView(more); holder.addView(raw)
@@ -1552,44 +1549,56 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         if (inFlight || now - lastCallAt < 12000) return
         val text = liveText()
         if (text.length - lastSentLen < 25) return
-        if (Hubit.aiKey(this).isEmpty()) return
-        val idx = index
+        if (!Hubit.ready(this)) return
         inFlight = true; lastCallAt = now; lastSentLen = text.length
         renderFooter()
-        val window = text.takeLast(900)
-        val agendaState = agenda.mapIndexed { i, a -> "${i + 1}. ${a.title} (${listOf("대기", "진행 중", "완료")[a.state]})" }.joinToString("\n")
-        val knownWeb = terms.take(8).joinToString(", ") { it.query }.ifEmpty { "(없음)" }
-        val current = cards.take(6).joinToString("\n") { "- ${it.title} (C${it.chunkId})" }.ifEmpty { "(없음)" }
-        val prevTopic = topic
+        // 서버로는 최근 대화 일부와 회의 정보만 보낸다. 지시문·검색·고르기는 HUBIT 이 한다
+        val req = JSONObject().put("window", text.takeLast(1500)).put("name", meetingName).put("is_new", isNew)
+            .put("participants", participants.take(400)).put("prev_topic", topic)
+            .put("agenda", JSONArray().also { a -> agenda.forEach { x -> a.put(JSONObject().put("title", x.title).put("state", x.state)) } })
+            .put("known_web", JSONArray(terms.take(8).map { it.query }))
+            .put("current", JSONArray().also { a -> cards.take(6).forEach { c -> a.put(JSONObject().put("title", c.title).put("ref", c.chunkId)) } })
         thread {
             try {
-                val cl = Claude(Hubit.aiKey(this), "live")
-                // ① 맥락 읽기: 지금 쟁점 · 볼트 검색어 · 웹 검색 추천
-                val ctx = cl.readContext(systemPrompt(contextMode = true),
-                    "[최근 웹 검색] $knownWeb\n\n[직전 쟁점] ${prevTopic.ifEmpty { "(없음)" }}\n\n[안건 상태]\n${agendaState.ifEmpty { "(없음)" }}\n\n" +
-                    "[최근 대화 — 실시간 음성인식이라 오인식·띄어쓰기 오류가 많음. 끝부분이 가장 최근]\n$window")
-                val newTopic = ctx.optString("topic")
-                val qs = ctx.optJSONArray("vault_queries")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
-                ui.post { applyWeb(ctx); if (newTopic.isNotBlank()) topic = newTopic }
-                // ② 볼트 검색: 맥락 검색어마다 찾아 번갈아 섞기 (+ 최근 대화 원문 한 번)
-                val lists = (qs + (newTopic) + text.takeLast(250)).filter { it.isNotBlank() }.map { q -> idx?.search(q, 6, scope) ?: emptyList() }
-                val hits = ArrayList<VaultIndex.Hit>(); val seen = HashSet<Int>()
-                for (r in 0 until 6) for (l in lists) { val h = l.getOrNull(r) ?: continue; if (seen.add(h.chunk.id) && hits.size < 10) hits.add(h) }
-                val driveHits = idx?.searchDrive(qs + newTopic, 8) ?: emptyList()
-                if (hits.isEmpty() && driveHits.isEmpty()) { ui.post { inFlight = false; calls++; statusText = cl.lastUsage; renderFooter() }; return@thread }
-                val dcand = if (driveHits.isEmpty()) "(없음)" else driveHits.joinToString("\n") { "D${it.i} | ${it.folder}/${it.name} | ${it.date}" }
-                val cand = if (hits.isEmpty()) "(없음)" else hits.joinToString("\n\n") { h ->
-                    "C${h.chunk.id} | ${h.note.path} | ${h.note.title}${if (h.chunk.head.isNotEmpty()) " > " + h.chunk.head else ""}${if (h.note.date.isNotEmpty()) " | " + h.note.date else ""}\n${h.chunk.text.take(800)}"
+                val res = Hubit.assist(this, req)
+                ui.post {
+                    applyWeb(res); res.optString("topic").takeIf { it.isNotBlank() }?.let { topic = it }
+                    applyAssist(res); inFlight = false; calls++; renderFooter()
                 }
-                // ③ 카드 고르기
-                val user = "[지금 쟁점] ${newTopic.ifEmpty { "(모름)" }}\n\n[안건 상태]\n${agendaState.ifEmpty { "(없음)" }}\n\n[현재 카드]\n$current\n\n" +
-                    "[최근 대화 — 실시간 음성인식이라 오인식·띄어쓰기 오류가 많음. 끝부분이 가장 최근]\n$window\n\n[후보 근거 조각]\n$cand\n\n[드라이브 후보 — 구글드라이브 'MODU it' 폴더의 파일 이름·위치·수정일]\n$dcand"
-                val res = cl.analyzeTurn(systemPrompt(), user).also { statusUsage = cl.lastUsage }
-                ui.post { applyDrive(res, driveHits); applyResult(res, hits.map { it.chunk.id }.toSet()); inFlight = false; calls++; renderFooter() }
             } catch (e: Exception) {
-                ui.post { inFlight = false; statusText = "분석 오류: ${e.message?.take(80)}"; renderFooter() }
+                ui.post { inFlight = false; statusText = "추천 오류: ${e.message?.take(80)}"; renderFooter() }
             }
         }
+    }
+
+    /** HUBIT 이 고른 카드를 점수와 함께 쌓는다 (근거 조각 글·HUBIT 링크 포함). */
+    private fun applyAssist(res: JSONObject) {
+        val arr = res.optJSONArray("cards") ?: JSONArray()
+        for (c in cards) c.score *= 0.5f
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val ref = o.optInt("ref", -1); if (ref < 0) continue
+            fun strs(name: String) = o.optJSONArray(name)?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
+            val key = "hubit#$ref"
+            val add = (5 - i).toFloat().coerceAtLeast(1f)
+            val ex = cards.firstOrNull { it.key == key }
+            if (ex != null) {
+                ex.score += add; ex.badge = o.optString("badge", ex.badge); ex.title = o.optString("title", ex.title)
+                ex.points = strs("points").ifEmpty { ex.points }; ex.quote = o.optString("quote", ex.quote); ex.issues = strs("issues")
+            } else {
+                cards.add(Card(key, ref, o.optString("badge", "참고"), o.optString("title", o.optString("doc_title")), strs("points"),
+                    o.optString("quote", ""), strs("issues"), add, o.optString("heading"), o.optString("doc_title"),
+                    text = o.optString("text"), url = o.optString("url").takeIf { it.startsWith(Hubit.url(this)) } ?: ""))
+            }
+        }
+        cards.removeAll { it.score < 0.4f && it.key != selectedKey }
+        cards.sortByDescending { it.score }
+        while (cards.size > 8) { val last = cards.last(); if (last.key == selectedKey) break; cards.removeAt(cards.size - 1) }
+        res.optJSONArray("agenda_done")?.let { a ->
+            for (i in 0 until a.length()) agenda.getOrNull(a.optInt(i) - 1)?.let { if (it.state != 2) it.suggested = true }
+        }
+        statusText = ""
+        renderCards(); renderDetail(); renderAgenda()
     }
 
     private val driveRecs = ArrayList<VaultIndex.DriveFile>()
@@ -1619,76 +1628,6 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
     }
 
     private var statusUsage = ""
-
-    private fun systemPrompt(contextMode: Boolean = false): String = (if (contextMode) """
-너는 라이언(유인우)의 회의 비서다. 실시간으로 받아 적은 회의 대화를 읽고, 지금 무엇을 논의하는지 맥락을 파악한다.
-- topic: 지금 쟁점을 한 줄로. 대화 단어 몇 개가 아니라 '무엇을 정하려는지'로 쓴다.
-- vault_queries: 라이언의 볼트에서 이 쟁점과 관련된 기존 결정·요구사항·질문·회의 기록을 찾을 검색어. 문서에 실제로 적혀 있을 법한 정식 명칭·동의어로.
-- web: 매번 지금 쟁점에 맞는 웹 검색 1~3개를 만든다(기술 개념·표준·제품·사례·규정·비교). 대화에서 한 번 스친 단어가 아니라 지금 쟁점을 판단하는 데 필요한 것. 쟁점이 같아도 아직 안 본 각도(다른 개념·사례·비교)로 새로 만든다. [최근 웹 검색]과 같은 검색어는 다시 내지 않는다. 영어 자료가 나으면 영어 검색어.
-- 음성인식 오인식(결제→결재, 이엠에스→EAMS, 포스트→호스트 등)은 문맥으로 해석한다.
-""" else """
-너는 라이언(유인우)의 회의 비서다. 회의 대화를 실시간으로 보면서, 라이언의 개인 아카이브(볼트)에서 지금 쟁점과 가장 관련 있는 자료를 골라 카드로 보여 준다.
-
-규칙:
-- 후보 근거 조각 중에서만 고른다. 조각에 없는 사실·수치·합의는 절대 만들지 않는다.
-- 지금 대화의 쟁점과 가장 관련 높은 순서로 최대 5개. 관련 없으면 넣지 않는다(빈 목록 가능).
-- 이미 있는 카드도 여전히 관련 있으면 같은 조각 번호로 다시 넣는다(순위 유지에 쓰임).
-- title: 결론이 보이는 한 줄(예: "정산 주기 — 매월 말일 24:00 합의").
-- points: 합의·핵심 사항을 짧은 개조식으로. quote: 조각 원문 그대로 발췌.
-- issues: 조각에 나온 예외 사항이나 이번 대화와 부딪히는 예상 쟁점.
-- 추천 후속 질문이나 대화를 유도하는 문구는 절대 만들지 않는다. 사실·합의·근거·예외만 쓴다.
-- agenda_done: 대화상 마무리된 것으로 보이는 안건 번호(확실할 때만).
-- next_queries: 대화에 새로 나온 주제로 다음 검색에 보탤 짧은 검색어.
-- drive: [드라이브 후보](구글드라이브 파일 이름·위치)에서 지금 쟁점과 확실히 관련 있는 파일만. 이름만 비슷하거나 다른 프로젝트 파일은 넣지 않는다.
-- 음성인식 오인식(예: 결제→결재, 이엠에스→EAMS, 포스트→호스트)은 문맥으로 해석한다.
-""") + """
-회의 정보:${if (isNew) "\n(예정에 없던 신규 회의라 이름·안건·참석자 정보가 없다. 대화 내용만으로 판단한다.)" else ""}
-- 회의 이름: $meetingName
-- 회의 범위(우선 폴더): ${scope.ifEmpty { "전체" }}
-- 안건:
-${agenda.mapIndexed { i, a -> "  ${i + 1}. ${a.title}" }.joinToString("\n").ifEmpty { "  (없음)" }}
-- 참석자:
-${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)" }}
-
-볼트 구조 참고: 모두잇/SI/EA시스템 = IBK기업은행 EAMS(전사 자산관리시스템) 프로젝트. 회의록·요구사항·질문 원장·데모 변경이력·이슈관리대장이 있다. 라이언은 수행사 KSA의 PM/기획PL이다.
-""".trimIndent()
-
-    private fun applyResult(res: JSONObject, allowed: Set<Int>) {
-        val idx = index
-        if (idx == null) {
-            nextQueries = emptyList(); statusText = statusUsage; renderCards(); return
-        }
-        val arr = res.optJSONArray("cards") ?: JSONArray()
-        for (c in cards) c.score *= 0.5f
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val cid = o.optInt("chunk", -1)
-            if (cid !in allowed && cards.none { it.chunkId == cid }) continue
-            val chunk = idx.chunks.getOrNull(cid) ?: continue
-            val note = idx.notes[chunk.note]
-            val key = note.path + "#" + chunk.head
-            fun strs(name: String) = o.optJSONArray(name)?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
-            val add = (5 - i).toFloat().coerceAtLeast(1f)
-            val ex = cards.firstOrNull { it.key == key }
-            if (ex != null) {
-                ex.score += add; ex.badge = o.optString("badge", ex.badge); ex.title = o.optString("title", ex.title)
-                ex.points = strs("points").ifEmpty { ex.points }; ex.quote = o.optString("quote", ex.quote)
-                ex.issues = strs("issues"); ex.chunkId = cid
-            } else {
-                cards.add(Card(key, cid, o.optString("badge", "참고"), o.optString("title", note.title), strs("points"),
-                    o.optString("quote", ""), strs("issues"), add, note.path, note.title))
-            }
-        }
-        cards.removeAll { it.score < 0.4f && it.key != selectedKey }
-        cards.sortByDescending { it.score }
-        while (cards.size > 8) { val last = cards.last(); if (last.key == selectedKey) break; cards.removeAt(cards.size - 1) }
-        res.optJSONArray("agenda_done")?.let { a ->
-            for (i in 0 until a.length()) agenda.getOrNull(a.optInt(i) - 1)?.let { if (it.state != 2) it.suggested = true }
-        }
-        nextQueries = res.optJSONArray("next_queries")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
-        statusText = statusUsage
-        renderCards(); renderDetail(); renderAgenda()
-    }
 
     // ---------- 회의 종료 · 회의록 ----------
     private fun msLabel(ms: Long) = Processor.msLabel(ms)
@@ -1780,11 +1719,11 @@ ${participants.lines().joinToString("\n") { "  - $it" }.ifBlank { "  (미입력)
             val all = lines.joinToString("\n") { it.text }
             val text = if (all.length > 16000) all.take(8000) + "\n…(중략)…\n" + all.takeLast(8000) else all
             val sys = """
-너는 라이언(유인우, 수행사 KSA의 PM·기획PL)의 회의 비서다. 예정에 없던 회의를 실시간 음성인식으로 받아 적은 기록을 읽고 회의 정보를 추정한다.
+너는 사용자의 회의 비서다. 예정에 없던 회의를 실시간 음성인식으로 받아 적은 기록을 읽고 회의 정보를 추정한다.
 - name: 대화 핵심 주제로 짧게(공백 대신 밑줄).
 - scope: 아래 폴더 목록 중 대화와 가장 관련 있는 하나를 그대로. scope_reason에 근거(예: "대화에 'EAMS'가 12번 나옴").
 - agenda: 실제로 다룬 주제만 2~6개.
-- people: 대화 속 호칭·이름(예: "김팀장님")에서 찾은 참석자만. 라이언 본인은 "유인우 (본인)". 없으면 빈 목록.
+- people: 대화 속 호칭·이름(예: "김팀장님")에서 찾은 참석자만. 사용자 본인은 "나 (본인)". 없으면 빈 목록.
 - 음성인식 오인식(이엠에스→EAMS 등)은 문맥으로 해석한다. 없는 내용은 만들지 않는다.
 폴더 목록:
 ${(index?.scopes() ?: emptyList()).joinToString("\n")}

@@ -27,8 +27,11 @@ class LaunchTest {
         val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         ShadowLooper.idleMainLooper()
         call(a, "showSettings")
+        call(a, "showRecordReady")
+        // 확인 숫자는 HUBIT 서버와 같은 계산이어야 한다
+        org.junit.Assert.assertEquals("687813", Hubit.digits("A".repeat(43)))
         call(a, "showHome", null, 0)
-        call(a, "showSetup", CalendarRepo.Event(1, "EAMS 시험", 0, 3600000, false, "본점", "안건\n- 하나", listOf("최영민")))
+        call(a, "showSetup", CalendarRepo.Event(1, "EAMS 시험", 0, 3600000, false, "본점", "안건\n- 하나", listOf("홍길동")))
         // 회의 화면 (인식기는 띄우지 않고 화면만)
         listOf("isNew", "inMeeting").forEach { f -> MainActivity::class.java.getDeclaredField(f).apply { isAccessible = true; setBoolean(a, true) } }
         call(a, "buildMeetingViews"); call(a, "layoutMeeting"); call(a, "renderAll")
@@ -48,25 +51,25 @@ class LaunchTest {
         Thread.sleep(300); ShadowLooper.idleMainLooper()
         // 화자 구분·회의록이 있는 회의를 만들어 세 탭 모두 띄워 보기
         val m = Meeting(1_700_000_000_000L).apply {
-            name = "EAMS 시험"; participants = "최영민 과장\n김근수 과장"; status = "draft"; round = "기술협상 6차"; minutes = "# 2026.12.05 시험 — 회의록\n**1) 무엇을 정했나?**"
+            name = "EAMS 시험"; participants = "홍길동 과장\n김철수 과장"; status = "draft"; round = "기술협상 6차"; minutes = "# 2026.12.05 시험 — 회의록\n**1) 무엇을 정했나?**"
             this.lines.add(MainActivity.Line(1000, "안녕하세요 시작하죠", false, longArrayOf(500, 800)))
             utts = arrayListOf(Speakers.Utt(500, 0, "안녕하세요 시작하죠"), Speakers.Utt(3000, 1, "네 좋습니다"))
-            names[0] = "유인우 부장"
+            names[0] = "이영희 부장"
             refs.add(Meeting.Ref("web", "부하 테스트", "load test", "https://www.google.com", false))
         }
         MeetingStore.save(a, m)
         for (tab in 0..2) call(a, "showHome", m.id, tab)
         // 화자 매핑 확인 + 질문 + 채팅 펼침
         m.status = "mapping"
-        m.mapping.add(Meeting.SpkMap(0, "수행사 : 유인우 부장", "회의 진행", "확실"))
+        m.mapping.add(Meeting.SpkMap(0, "수행사 : 이영희 부장", "회의 진행", "확실"))
         m.mapping.add(Meeting.SpkMap(1, "", "참석자 목록에 없는 목소리", "확인 필요"))
-        m.questions.add(Meeting.Question(-2, "화자 2는 누구인가요?", listOf("AS보안팀", "S1")))
-        m.questions.add(Meeting.Question(1, "이 발언은 누구인가요?", listOf("김근수 과장")))
+        m.questions.add(Meeting.Question(-2, "화자 2는 누구인가요?", listOf("보안팀", "S1")))
+        m.questions.add(Meeting.Question(1, "이 발언은 누구인가요?", listOf("김철수 과장")))
         m.chat.add(Meeting.Chat("user", "2번 결론 미정으로")); m.chat.add(Meeting.Chat("assistant", "바꿀게요", listOf("무엇을" to "미정"), listOf(1 to 1), "pending"))
         MeetingStore.save(a, m)
         MainActivity::class.java.getDeclaredField("chatOpen").apply { isAccessible = true }.setBoolean(a, true)
         call(a, "showHome", m.id, 0); call(a, "showHome", m.id, 1)
-        call(a, "answer", m, m.questions[0], "AS보안팀"); call(a, "answer", m, m.questions[1], "김근수 과장")
+        call(a, "answer", m, m.questions[0], "보안팀"); call(a, "answer", m, m.questions[1], "김철수 과장")
         call(a, "applyChat", m, m.chat[1])
         m.status = "draft"; MeetingStore.save(a, m)
         call(a, "showHome", m.id, 1)

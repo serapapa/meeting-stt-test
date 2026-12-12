@@ -6,7 +6,7 @@ package kr.moduit.meetingapp
  *   프로젝트: EAMS               (또는 범위:)
  *   안건: 인터페이스 대상 확정      ← 같은 줄에 쓰거나, 다음 줄부터 '- 항목' 으로
  *   - 성능 테스트 범위
- *   참석: 최영민 과장(현업), 김근수 과장   (또는 참석자:) — 쉼표·줄바꿈으로 구분
+ *   참석: 홍길동 과장(고객사), 김철수 과장   (또는 참석자:) — 쉼표·줄바꿈으로 구분
  */
 object Memo {
     data class Parsed(val name: String?, val project: String?, val agenda: List<String>?, val people: List<String>?)

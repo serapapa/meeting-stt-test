@@ -14,5 +14,5 @@ object Prefs {
     const val INDEX_STAMP = "index_stamp"
     const val LAST_SCOPE = "last_scope"
 
-    fun repo(c: Context) = get(c, GH_REPO, "serapapa/ryan-archive")
+    fun repo(c: Context) = get(c, GH_REPO, "")
 }

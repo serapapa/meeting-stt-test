@@ -1,4 +1,4 @@
-name: 회의 비서 앱 빌드
+name: 회의 비서 앱 시험 빌드
 
 on:
   push:
@@ -7,21 +7,24 @@ on:
       - ".github/workflows/meeting.yml"
   workflow_dispatch:
 
+# 공개 저장소에서는 시험만 한다: 설치 파일·비밀값·주소 없음. 실제 설치 파일은 비공개 빌드 저장소가 만든다
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: "8.9"
 
@@ -52,24 +55,7 @@ jobs:
           set -o pipefail
           gradle assembleRelease --no-daemon 2>&1 | tee -a ../build.log
 
-      - name: APK 이름 정리
-        run: cp android-meeting/app/build/outputs/apk/release/app-release.apk meeting-app.apk && ls -lh meeting-app.apk
-
-      - name: 다운로드용으로 올리기
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: meeting-app-${{ github.run_number }}
-          name: 회의 비서 앱 ${{ github.run_number }}
-          body: "폴드8에서 meeting-app.apk 를 눌러 내려받아 설치하세요."
-          files: meeting-app.apk
-          make_latest: false
-
-      - name: 빌드 실패 기록 남기기
+      - name: 빌드 실패 요약
         if: failure()
         run: |
-          grep -E "^e: |error:|FAILURE|What went wrong" -A3 build.log | head -80 > fail.md || true
-          echo "" >> fail.md
-          tail -40 build.log >> fail.md
-          gh release create "meeting-fail-${{ github.run_number }}" --prerelease --title "회의 비서 앱 빌드 실패 ${{ github.run_number }}" --notes-file fail.md
-        env:
-          GH_TOKEN: ${{ github.token }}
+          grep -E "^e: |error:|FAILURE|What went wrong" -A3 build.log | head -80 >> "$GITHUB_STEP_SUMMARY" || true

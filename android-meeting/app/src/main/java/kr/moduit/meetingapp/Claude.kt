@@ -123,7 +123,7 @@ class Claude(private val key: String, private val tag: String = "etc", private v
      "input_schema":{"type":"object","properties":{
        "names":{"type":"array","items":{"type":"object","properties":{
           "id":{"type":"integer","description":"화자 번호 (S3 이면 3)"},
-          "name":{"type":"string","description":"참석자 목록·호칭·발언 내용으로 확신할 때만 이름(예: '유인우 부장'), 아니면 역할(예: '현업 담당자') 또는 빈 문자열"},
+          "name":{"type":"string","description":"참석자 목록·호칭·발언 내용으로 확신할 때만 이름(예: '홍길동 부장'), 아니면 역할(예: '현업 담당자') 또는 빈 문자열"},
           "same_as":{"type":"integer","description":"다른 화자와 같은 사람으로 보이면 그 번호, 아니면 0"}},
           "required":["id","name"]}},
        "fixes":{"type":"array","items":{"type":"object","properties":{
@@ -156,7 +156,7 @@ class Claude(private val key: String, private val tag: String = "etc", private v
      "input_schema":{"type":"object","properties":{
        "mapping":{"type":"array","items":{"type":"object","properties":{
           "id":{"type":"integer","description":"화자 번호 (S3 이면 3)"},
-          "who":{"type":"string","description":"'소속 : 이름 직급' 형식(예: 'EAMS 현업 : 최영민 차장', '수행사 : 유인우 부장'). 이름을 모르면 팀 이름만(예: 'AS보안팀'). 모르면 빈 문자열"},
+          "who":{"type":"string","description":"'소속 : 이름 직급' 형식(예: '고객사 : 홍길동 차장', '수행사 : 김철수 부장'). 이름을 모르면 팀 이름만(예: '보안팀'). 모르면 빈 문자열"},
           "why":{"type":"string","description":"근거 한 줄(이번 발언 내용·호칭·이전 회의록의 역할)"},
           "conf":{"type":"string","enum":["확실","높음","확인 필요"]}},
           "required":["id","who","why","conf"]}},
