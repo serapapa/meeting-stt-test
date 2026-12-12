@@ -13,8 +13,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      HUBIT_URL: ${{ vars.HUBIT_URL }}   # HUBIT 주소: 공개 코드에 안 적고 저장소 변수에서 넣는다
     steps:
       - uses: actions/checkout@v4
 
