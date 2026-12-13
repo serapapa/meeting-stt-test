@@ -267,15 +267,15 @@ class MainActivity : Activity() {
     private var indexStatus: TextView? = null
 
     private fun indexLabel(): String =
-        if (Hubit.ready(this)) "HUBIT 연결됨 · 회의 중 추천은 HUBIT 문서에서 찾아요" else "HUBIT 연결 전 · 설정(⚙)에서 '이 폰 연결'을 눌러 주세요"
+        if (Hubit.ready(this)) "HUBIT 연결됨 · 회의 중 추천은 HUBIT 문서에서 찾아요" else "HUBIT 연결 전 · 위 '연결하기'를 누르면 한 번에 끝나요"
 
     /** 이 폰 연결: 확인 숫자를 보여 주고 HUBIT 승인 화면을 연다 */
-    private fun pair() {
+    private fun pair(why: String = "") {
         if (!Hubit.url(this).startsWith("https://")) { toast("이 앱은 HUBIT 주소 없이 만들어졌어요 (시험용)"); return }
         val p = Hubit.startPair(this)
         android.app.AlertDialog.Builder(this, dialogTheme()).setTitle("확인 숫자  ${p.digits.take(3)} ${p.digits.drop(3)}")
-            .setMessage("HUBIT 화면에 같은 숫자가 나오면 '이 폰 연결'을 눌러 주세요.\n숫자가 다르면 누르지 마세요.")
-            .setNegativeButton("취소", null)
+            .setMessage((if (why.isNotEmpty()) "$why\n\n" else "") + "HUBIT이 열리면 같은 숫자인지만 보고 '이 폰 연결'을 누르면 끝이에요. 숫자가 다르면 누르지 마세요.")
+            .setNegativeButton("나중에", null)
             .setPositiveButton("HUBIT 열기") { _, _ -> HubitLauncher.open(this, p.url) }.show()
     }
 
@@ -381,7 +381,7 @@ class MainActivity : Activity() {
         "writing" -> chip("회의록 정리 중 ${m.progress}%", "acc")
         "draft" -> chip("초안 — 다듬는 중", "warn")
         "final" -> chip("워드 완성", "ok")
-        "mapping" -> chip("HUBIT으로 보내기 전", "yel")
+        "mapping" -> chip(if (Hubit.ready(this)) "HUBIT으로 보내기 전" else "연결하면 보내져요", "yel")
         else -> chip("받아 적기 끝")
     }
 
@@ -391,6 +391,13 @@ class MainActivity : Activity() {
         p.right.addView(chip("${all.size}"))
         p.right.addView(tv("  ⚙", 20f, C.SUB).apply { setPadding(dp(8), dp(8), dp(4), dp(8)); setOnClickListener { showSettings() } })
         val h = p.content
+        if (!Hubit.ready(this) && Hubit.url(this).startsWith("https://")) {
+            val row = hbox().apply { background = box(C.ACCENT_BG, 10); setPadding(dp(12), dp(10), dp(10), dp(10)) }
+            row.addView(tv("HUBIT과 연결 전이에요. 한 번만 연결하면 녹음이 자동으로 보내져요", 13f, C.TEXT), lp(0, WRAP, 1f))
+            row.addView(chip("연결하기 ›", "acc"))
+            row.setOnClickListener { pair() }
+            h.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+        }
         // 오늘 일정 줄: 지금 이후 첫 일정 → 누르면 회의 준비
         val next = todayEvents?.firstOrNull { !it.allDay && it.end > System.currentTimeMillis() }
         if (next != null) {
@@ -463,7 +470,7 @@ class MainActivity : Activity() {
         pane.addView(h1)
         val h2 = hbox()
         // HUBIT 과 연결되면 회의록은 HUBIT 에서 쓴다 → [대화 | 추천 자료] 만 (옛 회의록이 있으면 그대로 보여 준다)
-        val oldMinutes = !Hubit.ready(this) || m.minutes.isNotBlank()
+        val oldMinutes = m.minutes.isNotBlank()
         if (!oldMinutes && detailTab == 1) detailTab = 2
         val tabIds = if (oldMinutes) listOf(0, 1, 2) else listOf(0, 2)
         val tabNames = tabIds.map { listOf("대화", "회의록", "추천 자료 ${m.refs.size}")[it] }
@@ -477,7 +484,6 @@ class MainActivity : Activity() {
         val body = vbox()
         pane.addView(body, lp(MATCH, 0, 1f).apply { topMargin = dp(10) })
         when (detailTab) { 0 -> talkTab(m, body); 1 -> minutesTab(m, body); else -> refsTab(m, body) }
-        if (oldMinutes && detailTab < 2 && m.status in listOf("mapping", "draft", "final")) pane.addView(chatPanel(m), lp(MATCH, WRAP).apply { topMargin = dp(8) })
         return pane
     }
 
@@ -535,10 +541,7 @@ class MainActivity : Activity() {
             chips.addView(tv("화자", 12f, C.SUB), lp(WRAP, WRAP).apply { rightMargin = dp(6) })
             ids.forEach { id ->
                 val named = !m.names[id].isNullOrBlank()
-                chips.addView(chip("${id + 1}  ${m.label(id)}" + if (named) "" else " — 눌러서 지정", if (named) "" else "warn").apply {
-                    if (named) setTextColor(spkColor(id))
-                    setOnClickListener { speakerSheet(m, id) }
-                }, lp(WRAP, WRAP).apply { rightMargin = dp(6) })
+                chips.addView(chip("${id + 1}  ${m.label(id)}").apply { if (named) setTextColor(spkColor(id)) }, lp(WRAP, WRAP).apply { rightMargin = dp(6) })
             }
             body.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
         }
@@ -552,17 +555,16 @@ class MainActivity : Activity() {
             }, lp(dp(30), dp(30)).apply { rightMargin = dp(10) })
             val col = vbox()
             val nm = hbox()
-            nm.addView(tv(m.label(x.spk) + " ▾", 13f, spkColor(x.spk), true).apply { setOnClickListener { speakerSheet(m, x.spk) } })
+            nm.addView(tv(m.label(x.spk), 13f, spkColor(x.spk), true))
             nm.addView(tv("  " + msLabel(x.ms), 12f, C.DIM))
             col.addView(nm)
             col.addView(tv(x.text, 14f, C.TEXT))
             row.addView(col, lp(0, WRAP, 1f))
-            row.setOnLongClickListener { reassign(m, i); true }
             list.addView(row)
         } else m.lines.forEach { l ->
             list.addView(tv("[${msLabel(l.ms)}] ${l.text}", 14f, C.TEXT).apply { setPadding(0, dp(4), 0, dp(4)) })
         }
-        if (u != null) body.addView(tv("화자 이름을 누르면 그 화자 문장 전체에, 문장을 길게 누르면 그 문장만 바꿔요", 11f, C.DIM).apply { setPadding(0, dp(6), 0, 0) })
+        if (u != null) body.addView(tv("화자 이름은 HUBIT 회의록 작성 화면에서 정해요 (AI가 먼저 추천해요)", 11f, C.DIM).apply { setPadding(0, dp(6), 0, 0) })
         val row = hbox().apply { setPadding(0, dp(8), 0, 0) }
         row.addView(btn("원문 공유") { share(Processor.transcriptText(m), "${m.name} 실시간 기록") })
         row.addView(View(this), lp(0, 1, 1f))
@@ -577,9 +579,7 @@ class MainActivity : Activity() {
         fun open(u: String) = try { HubitLauncher.open(this, u) } catch (_: Exception) {}
         fun send() {
             if (!Hubit.ready(this)) {
-                val u = Hubit.url(this)
-                if (u.startsWith("https://")) { toast("HUBIT에서 '이 공간과 연결하기'를 눌러 주세요"); open("$u/#/app-link") }
-                else { toast("설정에 HUBIT 주소를 넣어 주세요"); showSettings() }
+                pair("보내려면 이 폰을 HUBIT과 한 번 연결해요. 연결되면 이 녹음은 자동으로 보내져요.")
                 return
             }
             b.isEnabled = false; b.text = "보내는 중…"
@@ -1668,7 +1668,8 @@ ${(index?.scopes() ?: emptyList()).joinToString("\n")}
         if (m.lines.isEmpty()) { m.status = "mapping"; m.note = "받아 적은 내용이 없어요"; MeetingStore.save(this, m); pcmFile.delete() }
         else Processor.convert(this, m, pcmFile)
         // 회의 정보(이름·참석자·안건)는 HUBIT 회의록 작성 화면에서 채운다 → 여기서는 변환 진행만 보여 준다
-        if (isNew && !Hubit.ready(this)) showEndNew(m) else showHome(m.id, 0)
+        showHome(m.id, 0)
+        if (!Hubit.ready(this)) pair("녹음을 HUBIT으로 보내려면 이 폰을 한 번 연결해요. 텍스트로 바꾸는 동안 해 두면 끝나자마자 자동으로 보내져요.")
     }
 
     // ---------- 4. 신규 회의 종료: 대화에서 정보 추정 → 확인·수정 ----------
